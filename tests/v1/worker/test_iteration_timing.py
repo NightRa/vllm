@@ -87,12 +87,17 @@ class FakeWorker:
     def execute_dummy_batch(self):
         pass
 
-    def step(self, num_tokens=1, timed=True):
-        """Run one iteration and return the records its output carries."""
+    def step_output(self, num_tokens=1, timed=True):
+        """Run one iteration and return its materialized ModelRunnerOutput."""
         details = IterationDetails(num_decode_tokens=num_tokens) if timed else None
         self.execute_model(SimpleNamespace(iteration_details=details))
         output = self.sample_tokens()
-        return output and output.get_output().iteration_records
+        return output and output.get_output()
+
+    def step(self, num_tokens=1, timed=True):
+        """Run one iteration and return the records its output carries."""
+        output = self.step_output(num_tokens=num_tokens, timed=timed)
+        return output and output.iteration_records
 
     def completed(self):
         """Let the GPU catch up and return the records the next reply carries."""
@@ -147,12 +152,31 @@ def test_dummy_batches_are_timed_and_return_earlier_records(gpu):
     assert worker.execute_dummy_batch() == []  # the previous one is still pending
 
 
+def test_output_carries_its_own_iteration_index_while_records_lag(gpu):
+    worker = FakeWorker()
+
+    first_out = worker.step_output(num_tokens=3)
+    assert (first_out.iteration_index, first_out.iteration_records) == (0, [])
+
+    second_out = worker.step_output(num_tokens=5)
+    assert (second_out.iteration_index, second_out.iteration_records) == (1, [])
+
+    assert worker.execute_dummy_batch() == []  # consumes index 2
+    gpu.run(ms=4.0)
+
+    fourth_out = worker.step_output(num_tokens=2)
+    assert fourth_out.iteration_index == 3
+    assert [r.iteration_index for r in fourth_out.iteration_records] == [0, 1, 2]
+    assert fourth_out.iteration_records[2].is_dummy
+
+
 def test_only_iterations_that_finish_with_a_snapshot_are_timed(gpu):
     worker = FakeWorker()
 
     worker.fail_next_step = True
     assert worker.step() is None  # execute_model failed
-    assert worker.step(timed=False) == []  # no scheduling snapshot
+    untimed = worker.step_output(timed=False)  # no scheduling snapshot
+    assert (untimed.iteration_index, untimed.iteration_records) == (None, [])
     # A step that schedules no tokens has no sample_tokens call.
     worker.execute_model(SimpleNamespace(iteration_details=IterationDetails()))
     assert worker.completed() == []
@@ -190,18 +214,21 @@ def test_failed_event_recording_drops_the_record_not_the_step(gpu, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(FakeEvent, "record", broken_event_call)
         worker.execute_model(scheduler_output)  # no start event
-    assert isinstance(worker.sample_tokens(), FakeAsyncOutput)
+    first_out = worker.sample_tokens().get_output()
+    assert (first_out.iteration_index, first_out.iteration_records) == (0, [])
 
     worker.execute_model(scheduler_output)
     with monkeypatch.context() as patch:
         patch.setattr(FakeEvent, "record", broken_event_call)
-        assert isinstance(worker.sample_tokens(), FakeAsyncOutput)  # no end event
+        second_out = worker.sample_tokens().get_output()  # no end event
+        assert (second_out.iteration_index, second_out.iteration_records) == (1, [])
         assert worker.execute_dummy_batch() == []  # neither event
     assert worker.completed() == []
 
     # Later iterations are timed again; the three dropped ones keep their index.
     assert warning.called
-    worker.step(num_tokens=2)
+    fourth_out = worker.step_output(num_tokens=2)
+    assert fourth_out.iteration_index == 3
     (record,) = worker.completed()
     assert (record.iteration_index, record.num_generation_tokens) == (3, 2)
 

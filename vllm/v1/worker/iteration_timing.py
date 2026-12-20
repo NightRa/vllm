@@ -104,15 +104,16 @@ class IterationTimer:
             None if details is None else (details, is_dummy, _record_event())
         )
 
-    def finish(self) -> None:
+    def finish(self) -> int | None:
         if self._started is None:
-            return
+            return None
         details, is_dummy, start = self._started
         self._started = None
         # An iteration whose timing failed keeps its index, so the gap shows.
         index, end = next(self._indices), _record_event()
         if start is not None and end is not None:
             self._pending.append(_TimedIteration(index, details, is_dummy, start, end))
+        return index
 
     def take_ready(self) -> list[SchedulerIterationDetails]:
         """Pop the oldest iterations whose GPU work has completed."""
@@ -127,19 +128,22 @@ class IterationTimer:
 
 
 class _WithIterationRecords(AsyncModelRunnerOutput):
-    """A step's output that also carries completed iteration records."""
+    """A step's output carrying its iteration index and completed records."""
 
     def __init__(
         self,
         output: AsyncModelRunnerOutput,
         records: list[SchedulerIterationDetails],
+        iteration_index: int | None = None,
     ) -> None:
         self._output = output
         self._records = records
+        self._iteration_index = iteration_index
 
     def get_output(self) -> ModelRunnerOutput:
         output = self._output.get_output()
         output.iteration_records = self._records
+        output.iteration_index = self._iteration_index
         return output
 
     def get_kv_connector_output(self) -> KVConnectorOutput | None:
@@ -172,9 +176,11 @@ def finish_iteration_timing(sample_tokens: Callable) -> Callable:
         # None when its execute_model failed.
         if timer is None or not isinstance(output, AsyncModelRunnerOutput):
             return output
-        timer.finish()
+        iteration_index = timer.finish()
         records = timer.take_ready()
-        return _WithIterationRecords(output, records) if records else output
+        if records or iteration_index is not None:
+            return _WithIterationRecords(output, records, iteration_index)
+        return output
 
     return wrapper
 

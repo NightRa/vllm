@@ -923,6 +923,7 @@ def test_scheduler_stats_route_to_existing_output_client():
         prompt_logprobs_dict={},
         pooler_output=[],
         iteration_records=[iteration_record],
+        iteration_index=1,
     )
 
     engine_core_outputs = scheduler.update_from_output(scheduler_output, model_output)
@@ -932,6 +933,7 @@ def test_scheduler_stats_route_to_existing_output_client():
     assert engine_core_outputs[1].scheduler_stats.iteration_records == [
         iteration_record
     ]
+    assert engine_core_outputs[1].scheduler_stats.iteration_index == 1
     assert len(engine_core_outputs[1].outputs) == 1
 
 

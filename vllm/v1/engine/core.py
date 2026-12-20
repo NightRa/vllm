@@ -680,6 +680,7 @@ class EngineCore:
         else:
             # Replaces the worker output's (empty) list rather than extending it.
             eco.scheduler_stats.iteration_records = [iteration_details]
+        eco.scheduler_stats.iteration_index = iteration_details.iteration_index
 
     def _attach_weight_version(self, outputs: dict[int, EngineCoreOutputs]) -> None:
         # Weight versions change only while generation is paused.

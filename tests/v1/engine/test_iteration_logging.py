@@ -99,9 +99,13 @@ def test_attach_iteration_details_uses_existing_output():
     assert 0 not in outputs
     assert outputs[2].scheduler_stats is not None
     assert outputs[2].scheduler_stats.iteration_records == [iteration_details]
+    assert (
+        outputs[2].scheduler_stats.iteration_index == iteration_details.iteration_index
+    )
     assert worker_records == []
     assert outputs[1].scheduler_stats is not None
     assert outputs[1].scheduler_stats.iteration_records == []
+    assert outputs[1].scheduler_stats.iteration_index is None
 
 
 def test_attach_iteration_details_falls_back_to_client_zero_without_outputs():
@@ -113,6 +117,9 @@ def test_attach_iteration_details_falls_back_to_client_zero_without_outputs():
     assert set(outputs) == {0}
     assert outputs[0].scheduler_stats is not None
     assert outputs[0].scheduler_stats.iteration_records == [iteration_details]
+    assert (
+        outputs[0].scheduler_stats.iteration_index == iteration_details.iteration_index
+    )
 
 
 def test_untimed_iteration_details_defer_to_gpu_timing():
@@ -134,6 +141,12 @@ def test_dummy_batch_publishes_the_gpu_timings_it_returns():
     client_index, outputs = engine.output_queue.get_nowait()
     assert client_index == 0
     assert outputs.scheduler_stats.iteration_records == [record]
+    assert outputs.scheduler_stats.iteration_index is None
+
+    # Untimed DP dummy batches also leave SchedulerStats.iteration_index unset.
+    untimed_dummy = FakeEngineCore()._make_iteration_details_stats(record)
+    assert untimed_dummy.iteration_records == [record]
+    assert untimed_dummy.iteration_index is None
 
 
 @pytest.mark.parametrize(

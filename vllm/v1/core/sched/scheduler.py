@@ -3168,6 +3168,7 @@ class Scheduler(SchedulerInterface):
                 # outputs this step.
                 engine_core_outputs[0] = eco = EngineCoreOutputs()
             stats.iteration_records = model_runner_output.iteration_records
+            stats.iteration_index = model_runner_output.iteration_index
             eco.scheduler_stats = stats
 
         return engine_core_outputs

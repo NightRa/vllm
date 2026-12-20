@@ -124,9 +124,20 @@ async def test_iteration_workload_reaches_custom_stat_loggers(
                 await asyncio.sleep(0.01)
                 idle_reports = [s for s in all_stats if s.engine_idle is not None]
         assert [stats.engine_idle for stats in idle_reports] == [True, False, True]
+        assert all(stats.iteration_index is None for stats in idle_reports)
         resumed = idle_reports[1]
 
         records = [record for stats in all_stats for record in stats.iteration_records]
+        step_indices = [
+            stats.iteration_index
+            for stats in all_stats
+            if stats.iteration_index is not None
+        ]
+        assert step_indices == list(range(len(step_indices)))
+        assert len(step_indices) >= len(records) > 0
+        assert [record.iteration_index for record in records] == step_indices[
+            : len(records)
+        ]
         prefill, decode = records[:2]
         timed = engine.vllm_config.gpu_iteration_timing
         assert all((record.elapsed_ms is not None) == timed for record in records)
