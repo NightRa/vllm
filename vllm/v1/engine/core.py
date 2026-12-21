@@ -628,7 +628,7 @@ class EngineCore:
     def _collects_iteration_details(self) -> bool:
         return (
             self.collect_stats
-            and self.vllm_config.observability_config.enable_logging_iteration_details
+            and self.vllm_config.observability_config.collect_iteration_details
         )
 
     def _make_iteration_records_stats(
@@ -1957,7 +1957,7 @@ class EngineCoreProc(EngineCore):
             return
         self._reported_idle = idle
         if (
-            self.vllm_config.observability_config.enable_logging_iteration_details
+            self._collects_iteration_details()
             and (stats := self.scheduler.make_stats()) is not None
         ):
             if (
@@ -2334,6 +2334,7 @@ class EngineCoreProc(EngineCore):
                 else []
             ),
             kv_cache_metrics=self.vllm_config.observability_config.kv_cache_metrics,
+            collect_iteration_details=self._collects_iteration_details(),
             kv_cache_groups=self._kv_cache_group_metadata(),
         )
 

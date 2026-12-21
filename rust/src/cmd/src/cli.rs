@@ -789,6 +789,19 @@ pub struct SharedRuntimeArgs {
     #[serde(default)]
     pub disable_log_stats: bool,
 
+    /// Collect per-iteration scheduling and execution details on the engine
+    /// without printing per-step `INFO` log lines. Implied by
+    /// `--enable-logging-iteration-details`.
+    #[arg(long)]
+    #[serde(default)]
+    pub enable_iteration_stats: bool,
+
+    /// Collect per-iteration details on the engine and log one `INFO` line per
+    /// iteration.
+    #[arg(long)]
+    #[serde(default)]
+    pub enable_logging_iteration_details: bool,
+
     /// Custom Prometheus histogram bucket boundaries, as a JSON mapping from
     /// bucket-family key to a list of strictly increasing, positive, finite
     /// upper bounds. When a family key is present, its list replaces the
@@ -1246,6 +1259,7 @@ impl SharedRuntimeArgs {
             stream_interval: self.stream_interval,
             admission_limits: self.admission_limits(),
             disable_log_stats: self.disable_log_stats,
+            log_iteration_details: self.enable_logging_iteration_details,
             log_stats_interval: self.log_stats_interval(),
             custom_histogram_buckets: self.custom_histogram_buckets.clone(),
             disable_request_id_randomization: self.disable_request_id_randomization,
@@ -1836,6 +1850,14 @@ impl ServeArgs {
             managed_engine
                 .python_args
                 .extend(["--default-mm-loras".to_string(), default_mm_loras]);
+        }
+        if self.runtime.enable_iteration_stats {
+            managed_engine.python_args.push("--enable-iteration-stats".to_string());
+        }
+        if self.runtime.enable_logging_iteration_details {
+            managed_engine
+                .python_args
+                .push("--enable-logging-iteration-details".to_string());
         }
         managed_engine.into_config(
             self.runtime.model.id.clone(),

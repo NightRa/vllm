@@ -7,13 +7,14 @@ from types import SimpleNamespace
 import pytest
 
 from vllm.compilation.cuda_graph import CUDAGraphStat
+from vllm.config import ObservabilityConfig
 from vllm.v1.core.sched.output import IterationDetails
 from vllm.v1.engine import EngineCoreOutputs
 from vllm.v1.engine.core import EngineCore, EngineCoreProc
 from vllm.v1.metrics.iteration_workload import ScheduledWorkload
-from vllm.v1.metrics.spec_decode import SpecDecodingStats
 from vllm.v1.metrics.stats import SchedulerIterationDetails, SchedulerStats
 from vllm.v1.outputs import ModelRunnerOutput
+from vllm.v1.spec_decode.metrics import SpecDecodingStats
 from vllm.v1.worker.iteration_timing import IterationJoiner
 
 
@@ -27,8 +28,8 @@ class FakeEngineCore:
     ):
         self.collect_stats = collect_stats
         self.vllm_config = SimpleNamespace(
-            observability_config=SimpleNamespace(
-                enable_logging_iteration_details=enable_details,
+            observability_config=ObservabilityConfig(
+                enable_iteration_stats=enable_details,
             ),
             gpu_iteration_timing=gpu_iteration_timing,
         )

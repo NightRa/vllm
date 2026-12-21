@@ -201,6 +201,9 @@ pub struct EngineCoreClientConfig {
     /// handshake under [`TransportMode::HandshakeOwner`], so it publishes KV
     /// events to this frontend.
     pub assign_kv_event_addresses: bool,
+    /// Whether to emit one `INFO` log line per `SchedulerIterationDetails`
+    /// record (`--enable-logging-iteration-details`).
+    pub log_iteration_details: bool,
 }
 
 impl EngineCoreClientConfig {
@@ -223,6 +226,7 @@ impl EngineCoreClientConfig {
             client_index: 0,
             engine_stats_enabled: true,
             assign_kv_event_addresses: false,
+            log_iteration_details: false,
         }
     }
 
@@ -246,6 +250,12 @@ impl EngineCoreClientConfig {
     /// Set whether the connected engines record stats.
     pub fn with_engine_stats_enabled(mut self, engine_stats_enabled: bool) -> Self {
         self.engine_stats_enabled = engine_stats_enabled;
+        self
+    }
+
+    /// Set whether to log one `INFO` line per iteration record.
+    pub fn with_log_iteration_details(mut self, log_iteration_details: bool) -> Self {
+        self.log_iteration_details = log_iteration_details;
         self
     }
 
@@ -447,6 +457,7 @@ impl EngineCoreClient {
             config.model_name.clone(),
             config.client_index,
             config.engine_stats_enabled,
+            config.log_iteration_details,
             &engines,
         ));
         let input_watch_task =

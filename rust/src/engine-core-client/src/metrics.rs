@@ -58,6 +58,7 @@ impl IterationMetricHandles {
 /// frontend client.
 pub(crate) struct SchedulerStatsRecorder {
     engines: BTreeMap<u32, SchedulerStatsHandles>,
+    log_iteration_details: bool,
 }
 
 impl SchedulerStatsRecorder {
@@ -66,6 +67,7 @@ impl SchedulerStatsRecorder {
         metrics: &SchedulerMetrics,
         model_name: &str,
         engines: &[ConnectedEngine],
+        log_iteration_details: bool,
     ) -> Self {
         Self::record_cache_config_info(metrics, engines);
         if let Some(engine) = engines.first() {
@@ -84,7 +86,10 @@ impl SchedulerStatsRecorder {
             })
             .collect();
 
-        let recorder = Self { engines };
+        let recorder = Self {
+            engines,
+            log_iteration_details,
+        };
         // Engines start awake, as Python sets when it creates the stat logger.
         recorder.record_sleep_state(EngineSleepState::Awake);
         recorder
@@ -128,11 +133,13 @@ impl SchedulerStatsRecorder {
             stats.kv_cache_usage,
             stats.num_preempted_reqs,
         );
-        for record in &stats.iteration_records {
-            info!(
-                "{}",
-                iteration_log_line(engine_index, record, stats.kv_cache_usage)
-            );
+        if self.log_iteration_details {
+            for record in &stats.iteration_records {
+                info!(
+                    "{}",
+                    iteration_log_line(engine_index, record, stats.kv_cache_usage)
+                );
+            }
         }
         handles.prefix_cache.record(
             &stats.prefix_cache_stats,
@@ -259,6 +266,7 @@ mod tests {
             &metrics.scheduler,
             "model",
             &[engine(0, &["NixlConnector"], true), engine(1, &[], false)],
+            false,
         );
         let series = metrics
             .render()
@@ -321,6 +329,7 @@ mod tests {
                 METRICS.scheduler.resolve_handles("iteration-log-test", 3, Default::default()),
             )]
             .into(),
+            log_iteration_details: true,
         };
 
         let buffer = LogBuffer::default();
@@ -344,5 +353,23 @@ mod tests {
             INFO Engine 003: Iteration(2): 0 context requests, 0 context tokens, 0 generation requests, 0 generation tokens (dummy), GPU KV cache usage: 12.5%
             INFO Engine 003: Iteration(3): 0 context requests, 0 context tokens, 0 generation requests, 0 generation tokens, iteration elapsed time: 0.00 ms (dummy), GPU KV cache usage: 12.5%
             INFO Engine 003: Iteration(4): 2 context requests, 300 context tokens, 1 generation requests, 1 generation tokens, GPU KV cache usage: 12.5%, encoder inputs: 2, encoder output embeddings: 128"#]].assert_eq(&logs);
+
+        // Without `log_iteration_details`, iteration records do not emit INFO lines.
+        let silent = SchedulerStatsRecorder {
+            log_iteration_details: false,
+            ..recorder
+        };
+        let silent_buffer = LogBuffer::default();
+        let silent_sub = tracing_subscriber::fmt()
+            .with_writer({
+                let buffer = silent_buffer.clone();
+                move || buffer.clone()
+            })
+            .with_ansi(false)
+            .without_time()
+            .with_target(false)
+            .finish();
+        tracing::subscriber::with_default(silent_sub, || silent.record(3, &stats));
+        assert!(silent_buffer.0.lock().unwrap().is_empty());
     }
 }

@@ -489,6 +489,9 @@ pub struct EngineCoreConfig {
     /// engine-reported scheduler stats and request lifecycle events are not
     /// exported.
     pub disable_log_stats: bool,
+    /// Emit one `INFO` log line per `SchedulerIterationDetails` record
+    /// (`--enable-logging-iteration-details`).
+    pub log_iteration_details: bool,
     /// Interval between periodic stats logs (`VLLM_LOG_STATS_INTERVAL`,
     /// default 10s), or `None` to never log while still recording stats.
     pub log_stats_interval: Option<Duration>,

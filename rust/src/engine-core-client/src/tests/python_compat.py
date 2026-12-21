@@ -584,6 +584,7 @@ class EngineCoreReadyResponse:
     device_type: str | None = None
     kv_connectors: list[str] = field(default_factory=list)
     kv_cache_metrics: bool = False
+    collect_iteration_details: bool = False
 
 
 ready_response = EngineCoreReadyResponse(
