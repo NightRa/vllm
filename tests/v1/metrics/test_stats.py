@@ -94,6 +94,11 @@ def test_iteration_stats_repr():
 
 
 def test_scheduler_iteration_details_serialization():
+    from vllm.compilation.cuda_graph import CUDAGraphStat
+    from vllm.v1.spec_decode.metrics import SpecDecodingStats
+
+    spec_stats = SpecDecodingStats.new(2)
+    spec_stats.observe_draft_stats_per_req(2, 1, 2)
     iteration_details = SchedulerIterationDetails(
         iteration_index=1,
         num_ctx_requests=2,
@@ -107,6 +112,13 @@ def test_scheduler_iteration_details_serialization():
             sum_decode_kv_tokens=9, var_decode_kv_tokens=0.5
         ),
         start_ts=1700000000.25,
+        cudagraph_stats=CUDAGraphStat(
+            num_unpadded_tokens=5,
+            num_padded_tokens=8,
+            num_paddings=3,
+            runtime_mode="FULL",
+        ),
+        spec_decoding_stats=spec_stats,
     )
     queued_workload = QueuedWorkload(num_prefill_requests=1, sum_prefill_tokens=7)
     outputs = EngineCoreOutputs(

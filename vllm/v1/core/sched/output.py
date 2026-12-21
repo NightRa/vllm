@@ -207,6 +207,30 @@ class IterationDetails:
     scheduled_workload: ScheduledWorkload | None = None
     start_ts: float | None = None
 
+    def __getstate__(self) -> tuple[int, int, int, int, int, int]:
+        # Only counts are read on workers (by annotate_profile); workload and
+        # start_ts stay on EngineCore.
+        return (
+            self.num_prefill_requests,
+            self.num_prefill_tokens,
+            self.num_decode_requests,
+            self.num_decode_tokens,
+            self.num_encoder_inputs,
+            self.num_encoder_output_tokens,
+        )
+
+    def __setstate__(self, state: tuple[int, int, int, int, int, int]) -> None:
+        (
+            self.num_prefill_requests,
+            self.num_prefill_tokens,
+            self.num_decode_requests,
+            self.num_decode_tokens,
+            self.num_encoder_inputs,
+            self.num_encoder_output_tokens,
+        ) = state
+        self.scheduled_workload = None
+        self.start_ts = None
+
     # Temporary aliases for existing EngineCore and worker profiler consumers.
     @property
     def num_ctx_requests(self) -> int:
