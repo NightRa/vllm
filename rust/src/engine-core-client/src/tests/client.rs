@@ -338,6 +338,7 @@ fn handshake_test_config(
         model_name: model_name.to_string(),
         client_index,
         engine_stats_enabled: true,
+        log_iteration_details: false,
     }
 }
 
@@ -369,6 +370,7 @@ fn bootstrapped_test_config(
         model_name: "test-model".to_string(),
         client_index,
         engine_stats_enabled: true,
+        log_iteration_details: false,
     }
 }
 
@@ -422,6 +424,7 @@ fn client_config_validates_bootstrapped_dp_range() {
         model_name: "test-model".to_string(),
         client_index: 0,
         engine_stats_enabled: true,
+        log_iteration_details: false,
     };
     config.validate().expect("frontend may own a subset of global DP ranks");
 
@@ -4233,6 +4236,7 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
             engine_id: EngineId::from_engine_index(0),
             ready_response: crate::mock_engine::default_ready_response(),
         }],
+        false,
     );
     recorder.record(
         0,
@@ -4390,6 +4394,7 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
     legacy_ready.as_object_mut().unwrap().remove("allow_missing_mm_embeddings");
     legacy_ready.as_object_mut().unwrap().remove("max_mm_embeds_per_request");
     legacy_ready.as_object_mut().unwrap().remove("device_type");
+    legacy_ready.as_object_mut().unwrap().remove("collect_iteration_details");
     let legacy_ready: EngineCoreReadyResponse =
         rmp_serde::from_slice(&rmp_serde::to_vec_named(&legacy_ready).unwrap()).unwrap();
     assert!(legacy_ready.effective_attention_block_size.is_none());
@@ -4397,6 +4402,7 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
     assert!(!legacy_ready.allow_missing_mm_embeddings);
     assert!(legacy_ready.max_mm_embeds_per_request.is_none());
     assert!(legacy_ready.device_type.is_none());
+    assert!(!legacy_ready.collect_iteration_details);
     assert_eq!(legacy_ready.kv_cache_device(), "GPU");
     assert!(ready_response.supports_lora);
     assert_eq!(ready_response.max_loras, 8);

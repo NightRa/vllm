@@ -754,6 +754,7 @@ class EngineArgs:
         ObservabilityConfig.enable_layerwise_nvtx_tracing
     )
     enable_mfu_metrics: bool = ObservabilityConfig.enable_mfu_metrics
+    enable_iteration_stats: bool = ObservabilityConfig.enable_iteration_stats
     enable_logging_iteration_details: bool = (
         ObservabilityConfig.enable_logging_iteration_details
     )
@@ -1731,6 +1732,10 @@ class EngineArgs:
             **observability_kwargs["enable_mfu_metrics"],
         )
         observability_group.add_argument(
+            "--enable-iteration-stats",
+            **observability_kwargs["enable_iteration_stats"],
+        )
+        observability_group.add_argument(
             "--enable-logging-iteration-details",
             **observability_kwargs["enable_logging_iteration_details"],
         )
@@ -2269,6 +2274,7 @@ class EngineArgs:
             enable_layerwise_nvtx_tracing=self.enable_layerwise_nvtx_tracing,
             enable_mfu_metrics=self.enable_mfu_metrics,
             enable_mm_processor_stats=self.enable_mm_processor_stats,
+            enable_iteration_stats=self.enable_iteration_stats,
             enable_logging_iteration_details=self.enable_logging_iteration_details,
             jit_monitor_mode=self.jit_monitor_mode,
             jit_monitor_verbose=self.jit_monitor_verbose,

@@ -555,6 +555,7 @@ class EngineCoreReadyResponse:
     allow_missing_mm_embeddings: bool = False
     max_mm_embeds_per_request: int | None = None
     device_type: str | None = None
+    collect_iteration_details: bool = False
 
 
 ready_response = EngineCoreReadyResponse(

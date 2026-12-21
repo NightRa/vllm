@@ -181,6 +181,10 @@ class EngineCoreReadyResponse:
     # `DeviceConfig.device_type` of this engine (e.g. `cuda`, `cpu`), which the
     # stat loggers of frontends without a VllmConfig (the Rust frontend) print.
     device_type: str | None = None
+    # Whether the engine collects per-iteration and workload statistics
+    # (`--enable-iteration-stats` or `--enable-logging-iteration-details`,
+    # without `--disable-log-stats`).
+    collect_iteration_details: bool = False
 
 
 class EngineCoreRequest(

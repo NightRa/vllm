@@ -369,6 +369,8 @@ fn serve_args_forward_python_flags_with_separator() {
                         fingerprint_mode: Full,
                         fingerprint_value: None,
                         disable_log_stats: false,
+                        enable_iteration_stats: false,
+                        enable_logging_iteration_details: false,
                         custom_histogram_buckets: CustomHistogramBuckets(
                             {},
                         ),
@@ -4207,6 +4209,8 @@ fn serve_args_accept_handshake_aliases() {
                         fingerprint_mode: Full,
                         fingerprint_value: None,
                         disable_log_stats: false,
+                        enable_iteration_stats: false,
+                        enable_logging_iteration_details: false,
                         custom_histogram_buckets: CustomHistogramBuckets(
                             {},
                         ),
@@ -4573,6 +4577,7 @@ fn serve_frontend_config_uses_dp_address_as_advertised_host() {
                     max_num_queued_tokens: None,
                 },
                 disable_log_stats: false,
+                log_iteration_details: false,
                 log_stats_interval: Some(
                     10s,
                 ),
@@ -4731,6 +4736,7 @@ fn serve_frontend_config_keeps_tcp_transport_for_non_local_only_topology() {
                     max_num_queued_tokens: None,
                 },
                 disable_log_stats: false,
+                log_iteration_details: false,
                 log_stats_interval: Some(
                     10s,
                 ),
@@ -4996,6 +5002,7 @@ fn frontend_config_uses_external_coordinator_when_coordinator_address_is_present
                     max_num_queued_tokens: None,
                 },
                 disable_log_stats: false,
+                log_iteration_details: false,
                 log_stats_interval: Some(
                     10s,
                 ),
@@ -5269,4 +5276,64 @@ fn mm_processor_kwargs_reach_frontend_engine_and_render() {
         panic!("expected render args")
     };
     assert_eq!(args.into_config().mm_processor_kwargs, expected);
+}
+
+#[test]
+fn iteration_stats_flags_forward_to_engine_and_gate_frontend_logging() {
+    let parse_serve = |extra: &[&str]| {
+        let mut argv = vec!["vllm-rs", "serve", "Qwen/Qwen3-0.6B"];
+        argv.extend_from_slice(extra);
+        let cli = Cli::try_parse_from(argv).unwrap();
+        let Command::Serve(args) = cli.command else {
+            panic!("expected serve args");
+        };
+        let engine = args.to_managed_engine_config(
+            5555,
+            &topology(&args),
+            None,
+            None,
+            &crate::model_registry(),
+        );
+        let engine_core =
+            args.to_engine_core_config("tcp://127.0.0.1:5555".to_string(), &topology(&args));
+        (engine, engine_core)
+    };
+
+    let (engine, engine_core) = parse_serve(&["--enable-iteration-stats"]);
+    assert!(engine.python_args.iter().any(|arg| arg == "--enable-iteration-stats"));
+    assert!(!engine.python_args.iter().any(|arg| arg == "--enable-logging-iteration-details"));
+    assert!(!engine_core.log_iteration_details);
+
+    let (engine, engine_core) = parse_serve(&["--enable-logging-iteration-details"]);
+    assert!(engine.python_args.iter().any(|arg| arg == "--enable-logging-iteration-details"));
+    assert!(engine_core.log_iteration_details);
+
+    let parse_frontend = |args_json: &str| {
+        let cli = Cli::try_parse_from([
+            "vllm-rs",
+            "frontend",
+            "--listen-fd",
+            "3",
+            "--input-listener-fd",
+            "999999",
+            "--output-listener-fd",
+            "999998",
+            "--args-json",
+            args_json,
+        ])
+        .unwrap();
+        let Command::Frontend(args) = cli.command else {
+            panic!("expected frontend args");
+        };
+        args.into_config().unwrap()
+    };
+
+    let stats_only =
+        parse_frontend(r#"{"model_tag":"Qwen/Qwen3-0.6B","enable_iteration_stats":true}"#);
+    assert!(!stats_only.engine_core.log_iteration_details);
+
+    let with_logs = parse_frontend(
+        r#"{"model_tag":"Qwen/Qwen3-0.6B","enable_logging_iteration_details":true}"#,
+    );
+    assert!(with_logs.engine_core.log_iteration_details);
 }

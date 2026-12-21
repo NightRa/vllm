@@ -98,10 +98,17 @@ class ObservabilityConfig:
     This is for internal use only (e.g., benchmarks) and is not exposed as a CLI
     argument."""
 
+    enable_iteration_stats: bool = False
+    """Enable collection of per-iteration scheduling and execution details
+    (context/generation counts, GPU elapsed time, `scheduled_workload`,
+    `start_ts`, `queued_workload`, and `engine_idle`) without printing per-step
+    `INFO` log lines. Implied by `--enable-logging-iteration-details`."""
+
     enable_logging_iteration_details: bool = False
     """Enable detailed logging of iteration details.
-    If set, vllm EngineCore will log iteration details
-    This includes number of context/generation requests and tokens
+    If set, vllm EngineCore will collect iteration details (as with
+    `--enable-iteration-stats`) and frontends will log one `INFO` line per
+    iteration. This includes number of context/generation requests and tokens
     and, where the output worker measures it with CUDA events, the
     elapsed GPU time for the iteration.
 
@@ -120,6 +127,11 @@ class ObservabilityConfig:
     With `--api-server-count` above 1, the engine sends the stats of each
     step to only one of the API servers, so the stat loggers of any one
     server receive only part of the iterations."""
+
+    @property
+    def collect_iteration_details(self) -> bool:
+        """Whether the engine collects per-iteration and workload details."""
+        return self.enable_iteration_stats or self.enable_logging_iteration_details
 
     jit_monitor_mode: Literal["warn", "error"] = "warn"
     """How to handle post-warmup JIT compilation events."""

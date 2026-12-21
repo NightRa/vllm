@@ -161,6 +161,11 @@ pub struct EngineCoreReadyResponse {
     /// `None` from engines that predate the field.
     #[serde(default)]
     pub device_type: Option<String>,
+    /// Whether the engine collects per-iteration and workload statistics
+    /// (`--enable-iteration-stats` or `--enable-logging-iteration-details`,
+    /// without `--disable-log-stats`).
+    #[serde(default)]
+    pub collect_iteration_details: bool,
 }
 
 impl EngineCoreReadyResponse {

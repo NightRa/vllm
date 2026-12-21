@@ -251,7 +251,7 @@ class Scheduler(SchedulerInterface):
             ) from e
         # Running summary of the waiting requests, read by make_stats().
         self.queued_workload_tally: QueuedWorkloadTally | None = None
-        if collect_stats and self.observability_config.enable_logging_iteration_details:
+        if collect_stats and self.observability_config.collect_iteration_details:
             self.queued_workload_tally = QueuedWorkloadTally()
         tally = self.queued_workload_tally
         # Priority queues for requests.
@@ -751,8 +751,7 @@ class Scheduler(SchedulerInterface):
 
         iteration_details = None
         if (
-            self.collect_stats
-            and self.observability_config.enable_logging_iteration_details
+            self.collect_stats and self.observability_config.collect_iteration_details
         ) or self.vllm_config.profiler_config.profiler is not None:
             iteration_details = IterationDetails()
 
@@ -1749,7 +1748,7 @@ class Scheduler(SchedulerInterface):
             iteration_details.num_encoder_output_tokens = (
                 self.max_num_encoder_input_tokens - encoder_compute_budget
             )
-            if self.observability_config.enable_logging_iteration_details:
+            if self.observability_config.collect_iteration_details:
                 iteration_details.scheduled_workload = make_scheduled_workload(
                     scheduled_new_reqs, scheduled_running_reqs, num_scheduled_tokens
                 )
