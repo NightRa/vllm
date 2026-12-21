@@ -53,6 +53,10 @@ use vllm_engine_core_client::protocol::output::{
     UtilityCallOutput,
 };
 use vllm_engine_core_client::protocol::request::{BlockHash, EngineCoreRequest};
+use vllm_engine_core_client::protocol::stats::{
+    BaseCacheStats, CudagraphStats, PrefixCacheStats, QueuedWorkload, ScheduledWorkload,
+    SchedulerIterationDetails, SchedulerStats, SpecDecodingStats,
+};
 use vllm_engine_core_client::protocol::tensor::WireTensor;
 use vllm_engine_core_client::protocol::utility::{UtilityOutput, UtilityResultEnvelope};
 use vllm_engine_core_client::test_utils::{
@@ -4164,4 +4168,229 @@ async fn kv_events_require_an_engine_that_publishes_them() {
     let (service, _engine_task) = kv_events_service(None).await;
     let status = subscribe_kv_events(&service).await.err().unwrap();
     assert_eq!(status.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iteration_stats_streams_full_flat_frames_and_ends_on_shutdown() {
+    use pb::iteration_stats_server::IterationStats as _;
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<SchedulerStats>(4);
+    let mut ready = default_ready_response();
+    ready.collect_iteration_details = true;
+    let (state, _engine_health, _engine_task) = setup_app_state_with_engine_script(
+        EngineId::from_engine_index(0),
+        ready,
+        Arc::new(FakeTextBackend::default()),
+        move |_, push| {
+            boxed_test_future(async move {
+                while let Some(stats) = rx.recv().await {
+                    send_outputs(
+                        push,
+                        RequestBatchOutputs {
+                            engine_index: 0,
+                            scheduler_stats: Some(Box::new(stats)),
+                            ..Default::default()
+                        }
+                        .into(),
+                    )
+                    .await;
+                }
+            })
+        },
+    )
+    .await;
+
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let service = super::IterationStatsServiceImpl::new(state, shutdown.clone());
+    let mut stream = service
+        .subscribe_iteration_stats(Request::new(pb::SubscribeIterationStatsRequest {
+            data_parallel_rank: None,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let stats = SchedulerStats {
+        num_running_reqs: 3,
+        num_waiting_reqs: 2,
+        num_skipped_waiting_reqs: 1,
+        num_preempted_reqs: 1,
+        kv_cache_usage: 0.375,
+        prefix_cache_stats: PrefixCacheStats {
+            base: BaseCacheStats {
+                reset: false,
+                requests: 4,
+                queries: 100,
+                hits: 75,
+            },
+            preempted_requests: 1,
+            preempted_queries: 20,
+            preempted_hits: 10,
+            ..Default::default()
+        },
+        iteration_records: vec![SchedulerIterationDetails {
+            iteration_index: 42,
+            num_ctx_requests: 1,
+            num_ctx_tokens: 16,
+            num_generation_requests: 2,
+            num_generation_tokens: 2,
+            elapsed_ms: Some(3.25),
+            num_encoder_inputs: 1,
+            num_encoder_output_tokens: 64,
+            is_dummy: false,
+            scheduled_workload: Some(ScheduledWorkload {
+                sum_prefill_kv_tokens: 32,
+                var_prefill_length: 4.5,
+                sum_decode_kv_tokens: 128,
+                var_decode_kv_tokens: 2.0,
+            }),
+            start_ts: Some(1_700_000_000.5),
+            cudagraph_stats: Some(CudagraphStats {
+                num_unpadded_tokens: 18,
+                num_padded_tokens: 24,
+                num_paddings: 6,
+                runtime_mode: "FULL".to_string(),
+            }),
+            spec_decoding_stats: Some(SpecDecodingStats {
+                num_spec_tokens: 2,
+                num_drafts: 1,
+                num_draft_tokens: 2,
+                num_accepted_tokens: 1,
+                num_accepted_tokens_per_pos: vec![1, 0],
+                num_draft_tokens_per_pos: vec![1, 1],
+                num_verified_tokens: 2,
+                num_verified_tokens_per_pos: vec![1, 1],
+            }),
+        }],
+        queued_workload: Some(QueuedWorkload {
+            num_prefill_requests: 1,
+            sum_prefill_tokens: 12,
+            var_prefill_length: 0.0,
+            num_decode_requests: 1,
+            sum_decode_kv_tokens: 64,
+            var_decode_kv_tokens: 0.0,
+        }),
+        engine_idle: Some(true),
+        ..Default::default()
+    };
+    tx.send(stats).await.unwrap();
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("timed out waiting for iteration stats frame")
+        .expect("stream ended unexpectedly")
+        .unwrap();
+    assert_eq!(frame.data_parallel_rank, 0);
+    assert_eq!(frame.sequence_number, 0);
+    assert!(frame.ts > 0.0);
+    assert_eq!(
+        (
+            frame.num_running_reqs,
+            frame.num_waiting_reqs,
+            frame.num_skipped_waiting_reqs,
+            frame.num_preempted_reqs,
+            frame.kv_cache_usage,
+            frame.engine_idle,
+        ),
+        (3, 2, 1, 1, 0.375, Some(true))
+    );
+    assert_eq!(
+        frame.queued_workload,
+        Some(pb::QueuedWorkload {
+            num_prefill_requests: 1,
+            sum_prefill_tokens: 12,
+            var_prefill_length: 0.0,
+            num_decode_requests: 1,
+            sum_decode_kv_tokens: 64,
+            var_decode_kv_tokens: 0.0,
+        })
+    );
+    assert_eq!(
+        frame.prefix_cache_stats,
+        Some(pb::PrefixCacheStats {
+            reset: false,
+            requests: 4,
+            queries: 100,
+            hits: 75,
+            preempted_requests: 1,
+            preempted_queries: 20,
+            preempted_hits: 10,
+        })
+    );
+    assert_eq!(
+        frame.iteration_records,
+        vec![pb::SchedulerIterationDetails {
+            iteration_index: 42,
+            start_ts: 1_700_000_000.5,
+            num_ctx_requests: 1,
+            num_ctx_tokens: 16,
+            num_generation_requests: 2,
+            num_generation_tokens: 2,
+            elapsed_ms: Some(3.25),
+            num_encoder_inputs: 1,
+            num_encoder_output_tokens: 64,
+            is_dummy: false,
+            scheduled_workload: Some(pb::ScheduledWorkload {
+                sum_prefill_kv_tokens: 32,
+                var_prefill_length: 4.5,
+                sum_decode_kv_tokens: 128,
+                var_decode_kv_tokens: 2.0,
+            }),
+            cudagraph_stats: Some(pb::CudagraphStats {
+                num_unpadded_tokens: 18,
+                num_paddings: 6,
+                runtime_mode: pb::CudagraphRuntimeMode::Full as i32,
+                is_decode: false,
+            }),
+            spec_decoding_stats: Some(pb::SpecDecodingStats {
+                num_spec_tokens: 2,
+                num_drafts: 1,
+                num_draft_tokens: 2,
+                num_accepted_tokens: 1,
+                num_accepted_tokens_per_pos: vec![1, 0],
+                num_draft_tokens_per_pos: vec![1, 1],
+                num_verified_tokens: 2,
+                num_verified_tokens_per_pos: vec![1, 1],
+            }),
+        }]
+    );
+
+    // Graceful server shutdown terminates the stream with UNAVAILABLE.
+    shutdown.cancel();
+    let status = stream.next().await.expect("expected shutdown status").unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iteration_stats_validates_enablement_and_rank() {
+    use pb::iteration_stats_server::IterationStats as _;
+
+    let ready = default_ready_response(); // collect_iteration_details = false
+    let (state, _engine_health, _engine_task) = setup_app_state_with_engine_script(
+        EngineId::from_engine_index(0),
+        ready,
+        Arc::new(FakeTextBackend::default()),
+        |_, _| boxed_test_future(std::future::pending()),
+    )
+    .await;
+    let service =
+        super::IterationStatsServiceImpl::new(state, tokio_util::sync::CancellationToken::new());
+
+    let err = service
+        .subscribe_iteration_stats(Request::new(pb::SubscribeIterationStatsRequest {
+            data_parallel_rank: None,
+        }))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+
+    let err = service
+        .subscribe_iteration_stats(Request::new(pb::SubscribeIterationStatsRequest {
+            data_parallel_rank: Some(99),
+        }))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(err.code(), Code::InvalidArgument);
 }

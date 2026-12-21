@@ -496,6 +496,12 @@ async fn serve(
             )
             .max_decoding_message_size(message_limit)
         });
+        let iteration_stats_service = has_engine_core.then(|| {
+            grpc::IterationStatsGrpcService::new(grpc::IterationStatsServiceImpl::new(
+                state.clone(),
+                server_shutdown.clone(),
+            ))
+        });
         let kv_events_service = has_engine_core.then(|| {
             grpc::KvEventsGrpcService::new(grpc::KvEventsServiceImpl::new(
                 state.clone(),
@@ -515,6 +521,7 @@ async fn serve(
             .add_service(health_service)
             .add_optional_service(control_service)
             .add_service(inference_service)
+            .add_optional_service(iteration_stats_service)
             .add_optional_service(kv_events_service);
         Some((addr, grpc_listener, svc, grpc_tls, health_monitor))
     } else {
