@@ -66,13 +66,13 @@ from vllm.utils.watch_dog import get_watch_dog, start_watch_dog
 from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
 from vllm.v1.executor.abstract import Executor, FailureCallback
 from vllm.v1.executor.vllm_net_devices import set_worker_net_device
-from vllm.v1.metrics.stats import SchedulerIterationDetails
 from vllm.v1.outputs import (
     AsyncModelRunnerOutput,
     DraftTokenIds,
     KVConnectorOutput,
     ModelRunnerOutput,
 )
+from vllm.v1.worker.iteration_timing import DummyBatchTimings, IterationTiming
 from vllm.v1.worker.worker_base import WorkerWrapperBase
 
 logger = init_logger(__name__)
@@ -452,9 +452,16 @@ class MultiprocExecutor(Executor):
             ec_output_aggregator=self.ec_output_aggregator,
         )
 
-    def execute_dummy_batch(self) -> list[SchedulerIterationDetails] | None:
+    def execute_dummy_batch(self) -> DummyBatchTimings | None:
         return self.collective_rpc(
             "execute_dummy_batch",
+            unique_reply_rank=self.output_rank,
+            timeout=envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS,
+        )
+
+    def flush_iteration_timings(self) -> list[IterationTiming]:
+        return self.collective_rpc(
+            "flush_iteration_timings",
             unique_reply_rank=self.output_rank,
             timeout=envs.VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS,
         )

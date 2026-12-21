@@ -130,6 +130,9 @@ async def test_iteration_workload_reaches_custom_stat_loggers(
         resumed = idle_reports[1]
 
         records = [record for stats in all_stats for record in stats.iteration_records]
+        # Idle flush guarantees no trailing iteration is stranded on the worker.
+        assert [record.iteration_index for record in records] == list(range(8))
+        assert all(record.cudagraph_stats is not None for record in records)
         prefill, decode = records[:2]
         timed = engine.vllm_config.gpu_iteration_timing
         assert all((record.elapsed_ms is not None) == timed for record in records)

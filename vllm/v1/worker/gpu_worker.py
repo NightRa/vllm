@@ -140,6 +140,7 @@ from vllm.v1.worker.extensible_kv_cache import (
     registers_kv_cache_memory,
 )
 from vllm.v1.worker.iteration_timing import (
+    IterationTiming,
     finish_iteration_timing,
     make_iteration_timer,
     start_iteration_timing,
@@ -1740,7 +1741,7 @@ class Worker(WorkerBase):
             and self.parallel_config.data_parallel_size > 1
         )
 
-    @time_dummy_batch  # returns the iteration records that have completed
+    @time_dummy_batch  # returns (dummy_index, ready_timings) when timed
     def execute_dummy_batch(self) -> None:
         self.model_runner._dummy_run(
             self.model_runner.decode_query_len,
@@ -1749,6 +1750,11 @@ class Worker(WorkerBase):
             num_active_loras=0,
             allow_skip_drafts=True,
         )
+
+    def flush_iteration_timings(self) -> list[IterationTiming]:
+        if self.iteration_timer is None:
+            return []
+        return self.iteration_timer.flush()
 
     def probe_forward(self) -> str | None:
         try:
