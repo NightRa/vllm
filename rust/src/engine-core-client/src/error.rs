@@ -89,6 +89,8 @@ pub enum Error {
     },
     #[error("the engine of data parallel rank {rank} does not publish KV cache events")]
     KvEventsNotPublished { rank: u32 },
+    #[error("iteration stats collection is not enabled on the connected engine(s)")]
+    IterationStatsNotEnabled,
     #[error("engine-core output dispatcher closed: {message}")]
     DispatcherClosed { message: String },
     #[error("engine-core client is closed: {message}")]

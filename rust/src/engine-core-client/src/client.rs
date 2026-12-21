@@ -18,6 +18,7 @@ use crate::client::imp::{ClientInner, run_abort_loop, run_output_dispatcher_loop
 use crate::client::readiness::{RecheckGuard, run_readiness_loop};
 use crate::coordinator::CoordinatorHandle;
 use crate::error::{Error, Result, bail_invalid_client_config};
+use crate::iteration_stats::IterationStatsEvent;
 use crate::kv_events::{KvEventRelays, SequencedKvEventBatch};
 use crate::metrics::EngineSleepState;
 use crate::prompt_block_hasher::PromptBlockHasher;
@@ -602,6 +603,15 @@ impl EngineCoreClient {
     /// socket.
     pub fn ready_responses(&self) -> Vec<&EngineCoreReadyResponse> {
         self.engines.iter().map(|engine| &engine.ready_response).collect()
+    }
+
+    /// Subscribe to live per-iteration and workload statistics for a single
+    /// connected data-parallel rank, or all local ranks when `None`.
+    pub fn subscribe_iteration_stats(
+        &self,
+        data_parallel_rank: Option<u32>,
+    ) -> Result<Vec<(u32, broadcast::Receiver<Arc<IterationStatsEvent>>)>> {
+        self.inner.subscribe_iteration_stats(data_parallel_rank)
     }
 
     /// Subscribe to the KV event batches that the engine of a data-parallel
