@@ -305,6 +305,7 @@ async fn run_mm_processor_with_engine(
         client_index: 0,
         engine_stats_enabled: true,
         assign_kv_event_addresses: false,
+        log_iteration_details: false,
     })
     .await
     .context("failed to connect to engine core")?;

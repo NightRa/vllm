@@ -184,6 +184,11 @@ pub struct EngineCoreReadyResponse {
     /// metrics.
     #[serde(default)]
     pub kv_cache_metrics: bool,
+    /// Whether the engine collects per-iteration and workload statistics
+    /// (`--enable-iteration-stats` or `--enable-logging-iteration-details`,
+    /// without `--disable-log-stats`).
+    #[serde(default)]
+    pub collect_iteration_details: bool,
     /// Tasks the model runner supports.
     #[serde(default)]
     pub supported_tasks: Vec<EngineTask>,

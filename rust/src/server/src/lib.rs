@@ -308,6 +308,7 @@ async fn connect_engine_core(
         client_index: 0,
         engine_stats_enabled: !engine_core.disable_log_stats,
         assign_kv_event_addresses: config.grpc_listener_mode.is_some(),
+        log_iteration_details: engine_core.log_iteration_details,
     })
     .await
     .context("failed to connect to engine core")?;

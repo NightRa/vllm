@@ -91,6 +91,7 @@ pub fn default_ready_response() -> EngineCoreReadyResponse {
         device_type: None,
         kv_connectors: Vec::new(),
         kv_cache_metrics: false,
+        collect_iteration_details: false,
         supported_tasks: vec![GenerationTask::Generate.into()],
         pooling_task: None,
     }

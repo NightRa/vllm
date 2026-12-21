@@ -212,6 +212,7 @@ mod tests {
             client_index: 0,
             engine_stats_enabled: true,
             assign_kv_event_addresses: false,
+            log_iteration_details: false,
         }));
         let mut engine_sockets = Vec::new();
         for (rank, max_model_len, num_gpu_blocks, attention_block_size) in

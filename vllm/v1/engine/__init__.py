@@ -206,6 +206,10 @@ class EngineCoreReadyResponse:
     # a VllmConfig (the Rust frontend) creates at startup, as Python does.
     kv_connectors: list[str] = field(default_factory=list)
     kv_cache_metrics: bool = False
+    # Whether the engine collects per-iteration and workload statistics
+    # (`--enable-iteration-stats` or `--enable-logging-iteration-details`,
+    # without `--disable-log-stats`).
+    collect_iteration_details: bool = False
     # Empty for models without a KV cache.
     kv_cache_groups: list[KVCacheGroupMetadata] = field(default_factory=list)
     # Tasks the model runner supports, for frontends without a VllmConfig (the

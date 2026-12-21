@@ -8,7 +8,12 @@ import pytest
 import regex as re
 
 from vllm.compilation.cuda_graph import CUDAGraphLogging, CUDAGraphStat
-from vllm.config import CompilationConfig, CUDAGraphMode, VllmConfig
+from vllm.config import (
+    CompilationConfig,
+    CUDAGraphMode,
+    ObservabilityConfig,
+    VllmConfig,
+)
 from vllm.config.device import DeviceConfig
 from vllm.v1.engine import FinishReason
 from vllm.v1.metrics.loggers import StatLoggerManager
@@ -119,15 +124,25 @@ def test_scheduler_values_reflect_latest_snapshot(manager, caplog_vllm):
     assert "Waiting: 2 reqs" in line
 
 
-def test_iteration_lines_have_an_elapsed_time_only_when_timed(manager, caplog_vllm):
+def test_iteration_lines_have_an_elapsed_time_only_when_timed(
+    _mock_prometheus, caplog_vllm
+):
     caplog_vllm.set_level(logging.INFO, logger=LOGGER_NAME)
+    logging_manager = StatLoggerManager(
+        VllmConfig(
+            device_config=DeviceConfig(device="cpu"),
+            observability_config=ObservabilityConfig(
+                enable_logging_iteration_details=True
+            ),
+        )
+    )
     records = [
         SchedulerIterationDetails(0, 1, 8, 2, 2, elapsed_ms=1.5),
         SchedulerIterationDetails(1, 0, 0, 2, 2),
         SchedulerIterationDetails(2, 0, 0, 0, 0, is_dummy=True),
         SchedulerIterationDetails(3, 0, 0, 0, 0, elapsed_ms=0.0, is_dummy=True),
     ]
-    manager.record(SchedulerStats(iteration_records=records), None)
+    logging_manager.record(SchedulerStats(iteration_records=records), None)
 
     lines = [record.getMessage() for record in caplog_vllm.records]
     lines = [line for line in lines if "Iteration(" in line]
@@ -137,6 +152,27 @@ def test_iteration_lines_have_an_elapsed_time_only_when_timed(manager, caplog_vl
         " (dummy), CPU KV cache usage: 0.0%",
         ", iteration elapsed time: 0.00 ms (dummy), CPU KV cache usage: 0.0%",
     ]
+
+
+def test_enable_iteration_stats_suppresses_per_step_info_lines(
+    _mock_prometheus, caplog_vllm
+):
+    caplog_vllm.set_level(logging.INFO, logger=LOGGER_NAME)
+    stats_only_manager = StatLoggerManager(
+        VllmConfig(
+            device_config=DeviceConfig(device="cpu"),
+            observability_config=ObservabilityConfig(enable_iteration_stats=True),
+        )
+    )
+    records = [SchedulerIterationDetails(0, 1, 8, 2, 2, elapsed_ms=1.5)]
+    stats_only_manager.record(SchedulerStats(iteration_records=records), None)
+
+    lines = [
+        record.getMessage()
+        for record in caplog_vllm.records
+        if "Iteration(" in record.getMessage()
+    ]
+    assert lines == []
 
 
 def test_preemptions_and_corrupted_render(manager, caplog_vllm, monkeypatch):

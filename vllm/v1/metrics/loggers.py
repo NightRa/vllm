@@ -114,6 +114,9 @@ class LoggingStatLogger(StatLoggerBase):
     def __init__(self, vllm_config: VllmConfig, engine_index: int = 0):
         self.engine_index = engine_index
         self.vllm_config = vllm_config
+        self.log_iteration_details = (
+            vllm_config.observability_config.enable_logging_iteration_details
+        )
         device_type = vllm_config.device_config.device_type
         self.kv_cache_device = "GPU" if device_type == "cuda" else device_type.upper()
         self._reset(time.monotonic())
@@ -235,7 +238,8 @@ class LoggingStatLogger(StatLoggerBase):
 
         if scheduler_stats is not None:
             self.num_preemptions += scheduler_stats.num_preempted_reqs
-            self._log_iteration_details(scheduler_stats, engine_idx)
+            if self.log_iteration_details:
+                self._log_iteration_details(scheduler_stats, engine_idx)
             self.prefix_caching_metrics.observe(scheduler_stats.prefix_cache_stats)
 
             if scheduler_stats.connector_prefix_cache_stats is not None:

@@ -341,6 +341,7 @@ fn handshake_test_config(
         client_index,
         engine_stats_enabled: true,
         assign_kv_event_addresses: false,
+        log_iteration_details: false,
     }
 }
 
@@ -373,6 +374,7 @@ fn bootstrapped_test_config(
         client_index,
         engine_stats_enabled: true,
         assign_kv_event_addresses: false,
+        log_iteration_details: false,
     }
 }
 
@@ -427,6 +429,7 @@ fn client_config_validates_bootstrapped_dp_range() {
         client_index: 0,
         engine_stats_enabled: true,
         assign_kv_event_addresses: false,
+        log_iteration_details: false,
     };
     config.validate().expect("frontend may own a subset of global DP ranks");
 
@@ -4405,6 +4408,7 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
             engine_id: EngineId::from_engine_index(0),
             ready_response: crate::mock_engine::default_ready_response(),
         }],
+        false,
     );
     recorder.record(
         0,
@@ -4592,6 +4596,7 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
     legacy_ready.as_object_mut().unwrap().remove("device_type");
     legacy_ready.as_object_mut().unwrap().remove("kv_connectors");
     legacy_ready.as_object_mut().unwrap().remove("kv_cache_metrics");
+    legacy_ready.as_object_mut().unwrap().remove("collect_iteration_details");
     legacy_ready.as_object_mut().unwrap().remove("supported_tasks");
     legacy_ready.as_object_mut().unwrap().remove("pooling_task");
     let legacy_ready: EngineCoreReadyResponse =
@@ -4605,6 +4610,7 @@ fn python_msgpack_fixtures_match_rust_encoding_and_record_nixl_metrics() {
     assert!(legacy_ready.device_type.is_none());
     assert!(legacy_ready.kv_connectors.is_empty());
     assert!(!legacy_ready.kv_cache_metrics);
+    assert!(!legacy_ready.collect_iteration_details);
     assert_eq!(legacy_ready.kv_cache_device(), "GPU");
     assert!(legacy_ready.supported_tasks.is_empty());
     assert!(legacy_ready.pooling_task.is_none());
