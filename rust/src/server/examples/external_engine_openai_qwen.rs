@@ -114,6 +114,7 @@ async fn main() -> Result<()> {
         stream_interval: NonZeroU32::MIN,
         admission_limits: Default::default(),
         disable_log_stats: false,
+        log_iteration_details: false,
         log_stats_interval: Some(Duration::from_secs(10)),
         custom_histogram_buckets: Default::default(),
         disable_request_id_randomization: false,

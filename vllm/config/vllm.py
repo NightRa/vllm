@@ -680,7 +680,7 @@ class VllmConfig:
         parallel_config = self.parallel_config
         # With more API servers the frontend does not log iteration details.
         frontend_logs = (
-            self.observability_config.enable_logging_iteration_details
+            self.observability_config.collect_iteration_details
             and parallel_config._api_process_count == 1
         )
         # The worker ends a timed iteration in sample_tokens.

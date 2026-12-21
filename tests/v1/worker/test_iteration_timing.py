@@ -8,7 +8,7 @@ import pytest
 
 import vllm.config.vllm as vllm_config_module
 import vllm.v1.worker.iteration_timing as iteration_timing
-from vllm.config import VllmConfig
+from vllm.config import ObservabilityConfig, VllmConfig
 from vllm.v1.core.sched.output import IterationDetails
 from vllm.v1.executor.multiproc_executor import MultiprocExecutor
 from vllm.v1.metrics import loggers
@@ -318,6 +318,7 @@ def test_only_the_output_rank_times_iterations():
     [
         ({}, True),
         ({"flag": False}, False),
+        ({"flag": False, "stats_flag": True}, True),
         ({"device_type": "cpu"}, False),
         ({"runner_type": "pooling"}, False),
         ({"is_mm_encoder_only": True}, False),
@@ -331,6 +332,7 @@ def test_only_the_output_rank_times_iterations():
 def test_gpu_iteration_timing_conditions(change, expected, monkeypatch):
     case = {
         "flag": True,
+        "stats_flag": False,
         "device_type": "cuda",
         "runner_type": "generate",
         "is_mm_encoder_only": False,
@@ -346,8 +348,9 @@ def test_gpu_iteration_timing_conditions(change, expected, monkeypatch):
         SimpleNamespace(VLLM_ENABLE_V1_MULTIPROCESSING=case["multiprocessing"]),
     )
     config = SimpleNamespace(
-        observability_config=SimpleNamespace(
-            enable_logging_iteration_details=case["flag"]
+        observability_config=ObservabilityConfig(
+            enable_iteration_stats=case["stats_flag"],
+            enable_logging_iteration_details=case["flag"],
         ),
         device_config=SimpleNamespace(device_type=case["device_type"]),
         model_config=SimpleNamespace(runner_type=case["runner_type"]),
