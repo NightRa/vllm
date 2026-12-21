@@ -214,6 +214,10 @@ class SchedulerIterationDetails:
     # Wall-clock Unix seconds when the iteration was scheduled (or started for
     # dummy iterations).
     start_ts: float | None = None
+    # Per-step execution stats for this exact iteration; None for dummy steps
+    # or when the feature is inactive.
+    cudagraph_stats: CUDAGraphStat | None = None
+    spec_decoding_stats: SpecDecodingStats | None = None
 
 
 KV_FETCH_WAITING_TO_START = "waiting_to_start"

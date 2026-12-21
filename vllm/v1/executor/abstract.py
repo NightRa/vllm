@@ -24,8 +24,8 @@ from vllm.utils.import_utils import resolve_obj_by_qualname
 from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
 from vllm.v1.engine import ReconfigureDistributedRequest
 from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheLayerConfig
-from vllm.v1.metrics.stats import SchedulerIterationDetails
 from vllm.v1.outputs import DraftTokenIds, ModelRunnerOutput
+from vllm.v1.worker.iteration_timing import DummyBatchTimings, IterationTiming
 from vllm.v1.worker.worker_base import CompilationTimes, WorkerBase
 
 if TYPE_CHECKING:
@@ -316,9 +316,13 @@ class Executor(ABC):
         )
         return output[0]
 
-    def execute_dummy_batch(self) -> list[SchedulerIterationDetails] | None:
-        """Returns the iteration records the output worker has completed."""
+    def execute_dummy_batch(self) -> DummyBatchTimings | None:
+        """Returns `(dummy_index, ready_timings)` from the output worker."""
         return self.collective_rpc("execute_dummy_batch")[0]
+
+    def flush_iteration_timings(self) -> list[IterationTiming]:
+        """Synchronizes and drains pending GPU timings on the output worker."""
+        return self.collective_rpc("flush_iteration_timings")[0]
 
     def probe_forward(self) -> None:
         # Unlike execute_dummy_batch, wait for every rank: PP stages other

@@ -124,6 +124,7 @@ from vllm.v1.outputs import ModelRunnerOutput
 from vllm.v1.request import Request, RequestStatus
 from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder, bytestr
 from vllm.v1.structured_output import StructuredOutputManager
+from vllm.v1.worker.iteration_timing import IterationJoiner, build_iteration_details
 from vllm.version import __version__ as VLLM_VERSION
 
 logger = init_logger(__name__)
@@ -166,6 +167,9 @@ class EngineCore:
             )
 
         self.collect_stats = collect_stats
+        self._iteration_joiner = (
+            IterationJoiner() if vllm_config.gpu_iteration_timing else None
+        )
         # Opaque weight version supplied by the caller.
         self._weight_version = "default"
 
@@ -616,78 +620,97 @@ class EngineCore:
             )
             raise err
 
-    def _untimed_iteration_details(
-        self,
-        scheduler_output: SchedulerOutput | None,
-        start_ts: float | None = None,
-    ) -> SchedulerIterationDetails | None:
-        """Details of a finished iteration that the output worker does not time."""
-        enable_details = (
-            self.vllm_config.observability_config.enable_logging_iteration_details
-            # With GPU timing the worker returns the iteration's record later.
-            and not self.vllm_config.gpu_iteration_timing
-        )
-        if not self.collect_stats or not enable_details:
-            return None
-        # 0-token step: DPEngineCoreProc logs the dummy batch it runs instead
-        # (avoids double-log).
-        if (
-            scheduler_output is not None
-            and scheduler_output.total_num_scheduled_tokens == 0
-        ):
-            return None
-
+    def _next_iteration_index(self) -> int:
         iteration_index = getattr(self, "_iteration_index", 0)
-        # scheduler_output=None marks a DP dummy iteration.
-        if scheduler_output is None:
-            iteration_details = SchedulerIterationDetails(
-                iteration_index=iteration_index,
-                num_ctx_requests=0,
-                num_ctx_tokens=0,
-                num_generation_requests=0,
-                num_generation_tokens=0,
-                is_dummy=True,
-                start_ts=start_ts,
-            )
-        else:
-            details = scheduler_output.iteration_details
-            assert details is not None
-            iteration_details = SchedulerIterationDetails(
-                iteration_index=iteration_index,
-                num_ctx_requests=details.num_ctx_requests,
-                num_ctx_tokens=details.num_ctx_tokens,
-                num_generation_requests=details.num_generation_requests,
-                num_generation_tokens=details.num_generation_tokens,
-                num_encoder_inputs=details.num_encoder_inputs,
-                num_encoder_output_tokens=details.num_encoder_output_tokens,
-                scheduled_workload=details.scheduled_workload,
-                start_ts=details.start_ts,
-            )
         self._iteration_index = iteration_index + 1
-        return iteration_details
+        return iteration_index
 
-    def _make_iteration_details_stats(
-        self, iteration_details: SchedulerIterationDetails
+    def _collects_iteration_details(self) -> bool:
+        return (
+            self.collect_stats
+            and self.vllm_config.observability_config.enable_logging_iteration_details
+        )
+
+    def _make_iteration_records_stats(
+        self, records: list[SchedulerIterationDetails]
     ) -> SchedulerStats:
         stats = self.scheduler.make_stats() or SchedulerStats()
-        stats.iteration_records = [iteration_details]
+        stats.iteration_records = records
         return stats
 
-    def _attach_iteration_details(
+    def _attach_iteration_records(
         self,
         outputs: dict[int, EngineCoreOutputs],
-        iteration_details: SchedulerIterationDetails | None,
+        records: list[SchedulerIterationDetails],
     ) -> None:
-        if iteration_details is None:
+        if not records:
             return
-
         if (eco := next(iter(outputs.values()), None)) is None:
             outputs[0] = eco = EngineCoreOutputs()
         if eco.scheduler_stats is None:
-            eco.scheduler_stats = self._make_iteration_details_stats(iteration_details)
+            eco.scheduler_stats = self._make_iteration_records_stats(records)
         else:
-            # Replaces the worker output's (empty) list rather than extending it.
-            eco.scheduler_stats.iteration_records = [iteration_details]
+            eco.scheduler_stats.iteration_records = records
+
+    def _record_iteration(
+        self,
+        outputs: dict[int, EngineCoreOutputs],
+        scheduler_output: SchedulerOutput,
+        model_output: ModelRunnerOutput,
+    ) -> None:
+        """Assemble and attach completed `SchedulerIterationDetails`."""
+        if not self._collects_iteration_details():
+            return
+        eco = next(iter(outputs.values()), None)
+        stats = eco.scheduler_stats if eco is not None else None
+        cudagraph_stats = stats.cudagraph_stats if stats is not None else None
+        spec_decoding_stats = stats.spec_decoding_stats if stats is not None else None
+
+        if (joiner := getattr(self, "_iteration_joiner", None)) is not None:
+            records: list[SchedulerIterationDetails] = []
+            if (
+                model_output.iteration_index is not None
+                and scheduler_output.iteration_details is not None
+            ):
+                details = build_iteration_details(
+                    model_output.iteration_index,
+                    scheduler_output.iteration_details,
+                    cudagraph_stats=cudagraph_stats,
+                    spec_decoding_stats=spec_decoding_stats,
+                )
+                completed = joiner.add_details(model_output.iteration_index, details)
+                if completed is not None:
+                    records.append(completed)
+            records.extend(joiner.add_timings(model_output.iteration_timings))
+        else:
+            # 0-token step: DPEngineCoreProc logs the dummy batch it runs
+            # instead (avoids double-log).
+            if scheduler_output.total_num_scheduled_tokens == 0:
+                return
+            details = scheduler_output.iteration_details
+            assert details is not None
+            records = [
+                build_iteration_details(
+                    self._next_iteration_index(),
+                    details,
+                    cudagraph_stats=cudagraph_stats,
+                    spec_decoding_stats=spec_decoding_stats,
+                )
+            ]
+        self._attach_iteration_records(outputs, records)
+
+    def _record_untimed_dummy_iteration(
+        self, start_ts: float | None = None
+    ) -> SchedulerIterationDetails | None:
+        """Details of a DP dummy batch when the worker does not time it."""
+        if (
+            not self._collects_iteration_details()
+            or self.vllm_config.gpu_iteration_timing
+        ):
+            return None
+        return build_iteration_details(
+            self._next_iteration_index(), None, start_ts=start_ts
+        )
 
     def _attach_weight_version(self, outputs: dict[int, EngineCoreOutputs]) -> None:
         # Weight versions change only while generation is paused.
@@ -719,7 +742,6 @@ class EngineCore:
             model_output = self._wait_for_output(future)
             if model_output is None:
                 model_output = self.model_executor.sample_tokens(grammar_output)
-        iteration_details = self._untimed_iteration_details(scheduler_output)
 
         # Before processing the model output, process any aborts that happened
         # during the model execution.
@@ -727,7 +749,7 @@ class EngineCore:
         engine_core_outputs = self.scheduler.update_from_output(
             scheduler_output, model_output
         )
-        self._attach_iteration_details(engine_core_outputs, iteration_details)
+        self._record_iteration(engine_core_outputs, scheduler_output, model_output)
         self._attach_weight_version(engine_core_outputs)
 
         return engine_core_outputs, scheduler_output.total_num_scheduled_tokens > 0
@@ -852,7 +874,6 @@ class EngineCore:
                 # call failed - raise that exception.
                 exec_model_fut.result()
                 raise RuntimeError("unexpected error")
-        iteration_details = self._untimed_iteration_details(scheduler_output)
 
         # Before processing the model output, process any aborts that happened
         # during the model execution.
@@ -860,7 +881,7 @@ class EngineCore:
         engine_core_outputs = self.scheduler.update_from_output(
             scheduler_output, model_output
         )
-        self._attach_iteration_details(engine_core_outputs, iteration_details)
+        self._record_iteration(engine_core_outputs, scheduler_output, model_output)
         self._attach_weight_version(engine_core_outputs)
 
         # NOTE(nick): We can either handle the deferred tasks here or save
@@ -1243,7 +1264,7 @@ class EngineCore:
             self.collective_rpc("has_incomplete_weight_update")
         )
 
-    def execute_dummy_batch(self):
+    def execute_dummy_batch(self, start_ts: float | None = None) -> None:
         self.model_executor.execute_dummy_batch()
 
     def compute_weight_checksums(self) -> list[dict[str, str]]:
@@ -1939,11 +1960,30 @@ class EngineCoreProc(EngineCore):
             self.vllm_config.observability_config.enable_logging_iteration_details
             and (stats := self.scheduler.make_stats()) is not None
         ):
+            if (
+                idle
+                and (joiner := getattr(self, "_iteration_joiner", None)) is not None
+                and joiner.has_pending
+            ):
+                timings = self.model_executor.flush_iteration_timings()
+                stats.iteration_records = joiner.add_timings(timings)
+                joiner.clear()
             stats.engine_idle = idle
             self.output_queue.put_nowait((0, EngineCoreOutputs(scheduler_stats=stats)))
 
-    def execute_dummy_batch(self) -> None:
-        records = self.model_executor.execute_dummy_batch()
+    def execute_dummy_batch(self, start_ts: float | None = None) -> None:
+        joiner = getattr(self, "_iteration_joiner", None)
+        if start_ts is None and joiner is not None:
+            start_ts = time.time()
+        result = self.model_executor.execute_dummy_batch()
+        if joiner is None or result is None:
+            return
+        dummy_index, timings = result
+        details = build_iteration_details(dummy_index, None, start_ts=start_ts)
+        completed = joiner.add_details(dummy_index, details)
+        records = joiner.add_timings(timings)
+        if completed is not None:
+            records = [completed, *records]
         # No request output carries the iteration records a dummy batch returns.
         if records and (stats := self.scheduler.make_stats()) is not None:
             stats.iteration_records = records
@@ -2969,12 +3009,12 @@ class DPEngineCoreProc(EngineCoreProc):
                 # engine is sleeping.
                 elif not self.model_executor.is_sleeping:
                     start_ts = time.time()
-                    self.execute_dummy_batch()
-                    iteration_details = self._untimed_iteration_details(
-                        None, start_ts=start_ts
+                    self.execute_dummy_batch(start_ts=start_ts)
+                    iteration_details = self._record_untimed_dummy_iteration(
+                        start_ts=start_ts
                     )
                     if iteration_details is not None and not self.has_coordinator:
-                        stats = self._make_iteration_details_stats(iteration_details)
+                        stats = self._make_iteration_records_stats([iteration_details])
                         self.output_queue.put_nowait(
                             (0, EngineCoreOutputs(scheduler_stats=stats))
                         )
