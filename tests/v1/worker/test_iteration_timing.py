@@ -12,11 +12,12 @@ from vllm.config import VllmConfig
 from vllm.v1.core.sched.output import IterationDetails
 from vllm.v1.executor.multiproc_executor import MultiprocExecutor
 from vllm.v1.metrics import loggers
-from vllm.v1.metrics.iteration_workload import ScheduledWorkload
-from vllm.v1.metrics.stats import SchedulerStats
+from vllm.v1.metrics.stats import SchedulerIterationDetails, SchedulerStats
 from vllm.v1.outputs import AsyncModelRunnerOutput, ModelRunnerOutput
 from vllm.v1.worker.iteration_timing import (
+    IterationJoiner,
     IterationTimer,
+    build_iteration_details,
     finish_iteration_timing,
     make_iteration_timer,
     start_iteration_timing,
@@ -40,6 +41,20 @@ class FakeGpu:
             event.completed_ms = self.now_ms
         self.events.clear()
 
+    def run_through(self, target: "FakeEvent", ms: float = 1.0):
+        """Complete events up to and including `target`."""
+        remaining: list[FakeEvent] = []
+        done = False
+        for event in self.events:
+            if not done:
+                self.now_ms += ms
+                event.completed_ms = self.now_ms
+                if event is target:
+                    done = True
+            else:
+                remaining.append(event)
+        self.events = remaining
+
 
 class FakeEvent:
     gpu: FakeGpu
@@ -53,6 +68,10 @@ class FakeEvent:
     def query(self):
         return self.completed_ms is not None
 
+    def synchronize(self):
+        if self.completed_ms is None:
+            self.gpu.run_through(self)
+
     def elapsed_time(self, end):
         if self.completed_ms is None or end.completed_ms is None:
             raise RuntimeError("Both events must be completed")
@@ -60,7 +79,12 @@ class FakeEvent:
 
 
 class FakeAsyncOutput(AsyncModelRunnerOutput):
+    def __init__(self, on_get_output=None):
+        self._on_get_output = on_get_output
+
     def get_output(self):
+        if self._on_get_output is not None:
+            self._on_get_output()
         return ModelRunnerOutput(req_ids=[])
 
     def get_kv_connector_output(self):
@@ -68,9 +92,10 @@ class FakeAsyncOutput(AsyncModelRunnerOutput):
 
 
 class FakeWorker:
-    def __init__(self):
+    def __init__(self, on_get_output=None):
         self.iteration_timer = IterationTimer()
         self.fail_next_step = False
+        self.on_get_output = on_get_output
 
     @start_iteration_timing
     def execute_model(self, scheduler_output):
@@ -81,21 +106,25 @@ class FakeWorker:
         if self.fail_next_step:
             self.fail_next_step = False
             return None  # as when execute_model failed
-        return FakeAsyncOutput()
+        return FakeAsyncOutput(on_get_output=self.on_get_output)
 
     @time_dummy_batch
     def execute_dummy_batch(self):
         pass
 
     def step(self, num_tokens=1, timed=True):
-        """Run one iteration and return the records its output carries."""
+        """Run one iteration and return its ModelRunnerOutput (or None)."""
         details = IterationDetails(num_decode_tokens=num_tokens) if timed else None
-        self.execute_model(SimpleNamespace(iteration_details=details))
+        self.execute_model(
+            SimpleNamespace(
+                iteration_details=details, total_num_scheduled_tokens=num_tokens
+            )
+        )
         output = self.sample_tokens()
-        return output and output.get_output().iteration_records
+        return output and output.get_output()
 
     def completed(self):
-        """Let the GPU catch up and return the records the next reply carries."""
+        """Let the GPU catch up and return the timings ready on the worker."""
         FakeEvent.gpu.run()
         return self.iteration_timer.take_ready()
 
@@ -107,76 +136,70 @@ def gpu(monkeypatch):
     return gpu
 
 
-def test_record_rides_a_later_output_once_its_gpu_work_completes(gpu):
+def test_timings_drain_after_copy_event_sync_in_get_output(gpu):
+    # Simulate copy_event.synchronize() advancing the GPU inside get_output().
+    worker = FakeWorker(on_get_output=lambda: gpu.run(ms=4.0))
+
+    output = worker.step(num_tokens=3)
+    assert output.iteration_index == 0
+    assert output.iteration_timings == [(0, 4.0)]
+
+
+def test_pending_timings_ride_a_later_output_once_gpu_completes(gpu):
     worker = FakeWorker()
 
-    # The step's own end event follows its output, so it is still pending.
-    assert worker.step(num_tokens=3) == []
-    assert worker.step(num_tokens=5) == []
+    out0 = worker.step(num_tokens=3)
+    out1 = worker.step(num_tokens=5)
+    assert (out0.iteration_index, out0.iteration_timings) == (0, [])
+    assert (out1.iteration_index, out1.iteration_timings) == (1, [])
+
     gpu.run(ms=4.0)
-
-    first, second = worker.step()
-    assert (first.iteration_index, first.num_generation_tokens) == (0, 3)
-    assert (second.iteration_index, second.num_generation_tokens) == (1, 5)
-    assert first.elapsed_ms == 4.0 and not first.is_dummy
+    out2 = worker.step(num_tokens=1)
+    assert out2.iteration_index == 2
+    assert out2.iteration_timings == [(0, 4.0), (1, 4.0)]
 
 
-def test_record_carries_the_scheduled_workload(gpu):
+def test_flush_synchronizes_and_drains_remaining_timings(gpu):
     worker = FakeWorker()
-    workload = ScheduledWorkload(sum_decode_kv_tokens=7)
-    details = IterationDetails(num_decode_tokens=1, scheduled_workload=workload)
+    worker.step(num_tokens=2)
+    worker.step(num_tokens=4)
 
-    worker.execute_model(SimpleNamespace(iteration_details=details))
-    worker.sample_tokens()
-    worker.execute_dummy_batch()
-    step, dummy = worker.completed()
-
-    assert step.scheduled_workload is workload
-    assert dummy.is_dummy and dummy.scheduled_workload is None
+    assert worker.iteration_timer.flush() == [(0, 1.0), (1, 1.0)]
+    assert worker.iteration_timer.flush() == []
 
 
-def test_record_preserves_start_ts_across_delayed_flush(gpu, monkeypatch):
-    now = 101.0
-    monkeypatch.setattr(iteration_timing, "time", SimpleNamespace(time=lambda: now))
+def test_dummy_batches_return_index_and_ready_timings(gpu):
     worker = FakeWorker()
 
-    for start_ts in (100.0, 100.5):
-        details = IterationDetails(num_decode_tokens=1, start_ts=start_ts)
-        worker.execute_model(SimpleNamespace(iteration_details=details))
-        assert worker.sample_tokens().get_output().iteration_records == []
-    assert worker.execute_dummy_batch() == []
+    out0 = worker.step(num_tokens=3)
+    assert (out0.iteration_index, out0.iteration_timings) == (0, [])
+    assert worker.execute_dummy_batch() == (1, [])
 
-    # Advance the clock as if the engine stayed idle before flushing.
-    now = 130.0
-    records = worker.completed()
-    assert [record.start_ts for record in records] == [100.0, 100.5, 101.0]
+    gpu.run(ms=2.5)
+    assert worker.execute_dummy_batch() == (2, [(0, 2.5), (1, 2.5)])
+    assert worker.execute_dummy_batch() == (3, [])
 
 
-def test_dummy_batches_are_timed_and_return_earlier_records(gpu):
-    worker = FakeWorker()
-
-    assert worker.step(num_tokens=3) == []
-    assert worker.execute_dummy_batch() == []
-    gpu.run()
-    step, dummy = worker.execute_dummy_batch()
-    assert (step.iteration_index, step.num_generation_tokens) == (0, 3)
-    assert (dummy.iteration_index, dummy.is_dummy) == (1, True)
-    assert worker.execute_dummy_batch() == []  # the previous one is still pending
-
-
-def test_only_iterations_that_finish_with_a_snapshot_are_timed(gpu):
+def test_only_nonzero_steps_with_snapshot_that_finish_are_timed(gpu):
     worker = FakeWorker()
 
     worker.fail_next_step = True
     assert worker.step() is None  # execute_model failed
-    assert worker.step(timed=False) == []  # no scheduling snapshot
-    # A step that schedules no tokens has no sample_tokens call.
-    worker.execute_model(SimpleNamespace(iteration_details=IterationDetails()))
+    # Startup/warmup steps have no scheduling snapshot (iteration_details=None).
+    out_untimed = worker.step(num_tokens=4, timed=False)
+    assert (out_untimed.iteration_index, out_untimed.iteration_timings) == (None, [])
+    # A 0-token step is not timed.
+    worker.execute_model(
+        SimpleNamespace(
+            iteration_details=IterationDetails(), total_num_scheduled_tokens=0
+        )
+    )
     assert worker.completed() == []
 
     # None of these stops later iterations from being timed.
-    worker.step(num_tokens=2)
-    assert [record.num_generation_tokens for record in worker.completed()] == [2]
+    out = worker.step(num_tokens=2)
+    assert out.iteration_index == 0
+    assert worker.completed() == [(0, 1.0)]
 
 
 def test_failed_timing_read_drops_the_record_not_the_step(gpu, monkeypatch):
@@ -189,10 +212,11 @@ def test_failed_timing_read_drops_the_record_not_the_step(gpu, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(FakeEvent, "elapsed_time", broken_read)
-        assert worker.step() == []
+        out = worker.step()
+        assert (out.iteration_index, out.iteration_timings) == (1, [])
 
     # Later records are unaffected.
-    assert [record.iteration_index for record in worker.completed()] == [1]
+    assert worker.completed() == [(1, 1.0)]
 
 
 def test_failed_event_recording_drops_the_record_not_the_step(gpu, monkeypatch):
@@ -202,25 +226,27 @@ def test_failed_event_recording_drops_the_record_not_the_step(gpu, monkeypatch):
     worker = FakeWorker()
     warning = Mock()
     monkeypatch.setattr(iteration_timing.logger, "warning_once", warning)
-    scheduler_output = SimpleNamespace(iteration_details=IterationDetails())
+    scheduler_output = SimpleNamespace(
+        iteration_details=IterationDetails(), total_num_scheduled_tokens=1
+    )
 
     with monkeypatch.context() as patch:
         patch.setattr(FakeEvent, "record", broken_event_call)
         worker.execute_model(scheduler_output)  # no start event
-    assert isinstance(worker.sample_tokens(), FakeAsyncOutput)
+    assert worker.sample_tokens().get_output().iteration_index == 0
 
     worker.execute_model(scheduler_output)
     with monkeypatch.context() as patch:
         patch.setattr(FakeEvent, "record", broken_event_call)
-        assert isinstance(worker.sample_tokens(), FakeAsyncOutput)  # no end event
-        assert worker.execute_dummy_batch() == []  # neither event
+        assert worker.sample_tokens().get_output().iteration_index == 1  # no end event
+        assert worker.execute_dummy_batch() == (2, [])  # neither event
     assert worker.completed() == []
 
     # Later iterations are timed again; the three dropped ones keep their index.
     assert warning.called
-    worker.step(num_tokens=2)
-    (record,) = worker.completed()
-    assert (record.iteration_index, record.num_generation_tokens) == (3, 2)
+    out = worker.step(num_tokens=2)
+    assert out.iteration_index == 3
+    assert worker.completed() == [(3, 1.0)]
 
 
 def test_untimed_worker_is_untouched():
@@ -231,13 +257,45 @@ def test_untimed_worker_is_untouched():
     assert worker.execute_dummy_batch() is None
 
 
-def test_output_carrying_records_keeps_its_kv_connector_output(gpu):
+def test_output_carrying_timing_keeps_its_kv_connector_output(gpu):
     worker = FakeWorker()
-    worker.step()
-    gpu.run()
-    worker.execute_model(SimpleNamespace(iteration_details=IterationDetails()))
+    worker.execute_model(
+        SimpleNamespace(
+            iteration_details=IterationDetails(), total_num_scheduled_tokens=1
+        )
+    )
 
     assert worker.sample_tokens().get_kv_connector_output() == "kv output"
+
+
+def test_iteration_joiner_matches_both_arrival_orders_and_bounds_pending():
+    joiner = IterationJoiner(max_pending=2)
+    d0 = build_iteration_details(0, IterationDetails(num_decode_tokens=3), start_ts=1.0)
+    d1 = build_iteration_details(1, IterationDetails(num_decode_tokens=5), start_ts=2.0)
+
+    # Details first, then timing.
+    assert joiner.add_details(0, d0) is None
+    assert joiner.has_pending
+    (completed0,) = joiner.add_timings([(0, 4.5)])
+    assert completed0 is d0 and completed0.elapsed_ms == 4.5
+    assert not joiner.has_pending
+
+    # Timing first, then details.
+    assert joiner.add_timings([(1, 2.25)]) == []
+    assert joiner.has_pending
+    completed1 = joiner.add_details(1, d1)
+    assert completed1 is d1 and completed1.elapsed_ms == 2.25
+    assert not joiner.has_pending
+
+    # Bounded eviction drops oldest unmatched entry (e.g. failed CUDA event).
+    for idx in (10, 11, 12):
+        assert joiner.add_details(idx, build_iteration_details(idx, None)) is None
+    assert joiner.add_timings([(10, 1.0), (11, 2.0), (12, 3.0)]) == [
+        SchedulerIterationDetails(11, 0, 0, 0, 0, elapsed_ms=2.0, is_dummy=True),
+        SchedulerIterationDetails(12, 0, 0, 0, 0, elapsed_ms=3.0, is_dummy=True),
+    ]
+    joiner.clear()
+    assert not joiner.has_pending
 
 
 def test_only_the_output_rank_times_iterations():
@@ -303,11 +361,12 @@ def test_gpu_iteration_timing_conditions(change, expected, monkeypatch):
     assert VllmConfig.gpu_iteration_timing.fget(config) is expected  # type: ignore[attr-defined]  # property
 
 
-def test_logger_logs_every_iteration_record(gpu, monkeypatch):
-    worker = FakeWorker()
-    worker.step(num_tokens=3)
-    worker.step(num_tokens=5)
-    stats = SchedulerStats(iteration_records=worker.completed())
+def test_logger_logs_every_iteration_record(monkeypatch):
+    records = [
+        build_iteration_details(0, IterationDetails(num_decode_tokens=3), elapsed_ms=1),
+        build_iteration_details(1, IterationDetails(num_decode_tokens=5), elapsed_ms=2),
+    ]
+    stats = SchedulerStats(iteration_records=records)
     info = Mock()
     monkeypatch.setattr(loggers.logger, "info", info)
     stat_logger = SimpleNamespace(
