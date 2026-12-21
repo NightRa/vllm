@@ -43,14 +43,43 @@ pub struct PrefillStats {
     pub num_cache_creation_tokens: u32,
 }
 
-/// Scheduler-side details for one engine iteration, which the frontend logs
-/// one line each.
+/// KV context lengths of the requests scheduled in one iteration.
 ///
-/// `scheduled_workload` is not decoded: Python hands it only to custom stat
-/// loggers.
+/// Original Python definition: `vllm/v1/metrics/iteration_workload.py`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScheduledWorkload {
+    #[serde(default)]
+    pub sum_prefill_kv_tokens: u64,
+    #[serde(default)]
+    pub var_prefill_length: f64,
+    #[serde(default)]
+    pub sum_decode_kv_tokens: u64,
+    #[serde(default)]
+    pub var_decode_kv_tokens: f64,
+}
+
+/// Summary of the requests waiting in the scheduler queues when stats were made.
 ///
-/// Original Python definition:
-/// <https://github.com/vllm-project/vllm/blob/f9d1824a770f01e681fef8adb4b4bbe506e080aa/vllm/v1/metrics/stats.py#L198-L213>
+/// Original Python definition: `vllm/v1/metrics/iteration_workload.py`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QueuedWorkload {
+    #[serde(default)]
+    pub num_prefill_requests: u64,
+    #[serde(default)]
+    pub sum_prefill_tokens: u64,
+    #[serde(default)]
+    pub var_prefill_length: f64,
+    #[serde(default)]
+    pub num_decode_requests: u64,
+    #[serde(default)]
+    pub sum_decode_kv_tokens: u64,
+    #[serde(default)]
+    pub var_decode_kv_tokens: f64,
+}
+
+/// Scheduler-side details for one engine iteration.
+///
+/// Original Python definition: `vllm/v1/metrics/stats.py`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SchedulerIterationDetails {
     pub iteration_index: u64,
@@ -67,6 +96,19 @@ pub struct SchedulerIterationDetails {
     pub num_encoder_output_tokens: u64,
     #[serde(default)]
     pub is_dummy: bool,
+    /// KV context workload summary; `None` for dummy iterations.
+    #[serde(default)]
+    pub scheduled_workload: Option<ScheduledWorkload>,
+    /// Wall-clock Unix seconds when the iteration was scheduled (or started
+    /// for dummy iterations).
+    #[serde(default)]
+    pub start_ts: Option<f64>,
+    /// CUDA graph stats for this exact iteration, when active.
+    #[serde(default)]
+    pub cudagraph_stats: Option<CudagraphStats>,
+    /// Speculative decoding stats for this exact iteration, when active.
+    #[serde(default)]
+    pub spec_decoding_stats: Option<SpecDecodingStats>,
 }
 
 /// Stats associated with the scheduler.
@@ -108,10 +150,18 @@ pub struct SchedulerStats {
     /// engine's connector reports them.
     #[serde(default)]
     pub ec_connector_stats: Option<OpaqueValue>,
-    /// Iterations to report, with `--enable-logging-iteration-details`: timed on
-    /// the GPU by the output worker, or untimed from EngineCore.
+    /// Iterations to report, with `--enable-iteration-stats` or
+    /// `--enable-logging-iteration-details`: timed on the GPU by the output
+    /// worker, or untimed from EngineCore.
     #[serde(default)]
     pub iteration_records: Vec<SchedulerIterationDetails>,
+    /// Summary of waiting requests when these stats were made.
+    #[serde(default)]
+    pub queued_workload: Option<QueuedWorkload>,
+    /// `Some(true)` when EngineCore stopped stepping, `Some(false)` when it
+    /// resumed, `None` on normal steps.
+    #[serde(default)]
+    pub engine_idle: Option<bool>,
     /// CUDA graph runtime stats when graph metrics are enabled.
     pub cudagraph_stats: Option<CudagraphStats>,
     /// Estimated MFU/performance stats, when enabled.
@@ -120,7 +170,10 @@ pub struct SchedulerStats {
 
 #[cfg(test)]
 mod tests {
-    use super::{KvFetchReqsByStage, SchedulerIterationDetails, SchedulerStats};
+    use super::{
+        CudagraphStats, KvFetchReqsByStage, QueuedWorkload, ScheduledWorkload,
+        SchedulerIterationDetails, SchedulerStats, SpecDecodingStats,
+    };
 
     #[test]
     fn scheduler_stats_kv_fetch_reqs_by_stage_defaults_and_decodes() {
@@ -165,21 +218,52 @@ mod tests {
                     "num_generation_requests": 2, "num_generation_tokens": 2,
                     "elapsed_ms": 1.5, "num_encoder_inputs": 1,
                     "num_encoder_output_tokens": 64, "is_dummy": false,
-                    "scheduled_workload": {"num_prefill_tokens": 8}
+                    "scheduled_workload": {
+                        "sum_prefill_kv_tokens": 16, "var_prefill_length": 4.0,
+                        "sum_decode_kv_tokens": 32, "var_decode_kv_tokens": 1.5
+                    },
+                    "start_ts": 1700000000.25,
+                    "cudagraph_stats": {
+                        "num_unpadded_tokens": 10, "num_padded_tokens": 16,
+                        "num_paddings": 6, "runtime_mode": "FULL"
+                    },
+                    "spec_decoding_stats": {
+                        "num_spec_tokens": 2, "num_drafts": 1, "num_draft_tokens": 2,
+                        "num_accepted_tokens": 1, "num_accepted_tokens_per_pos": [1, 0],
+                        "num_draft_tokens_per_pos": [1, 1], "num_verified_tokens": 2,
+                        "num_verified_tokens_per_pos": [1, 1]
+                    }
                 },
                 {
                     "iteration_index": 8, "num_ctx_requests": 0, "num_ctx_tokens": 0,
                     "num_generation_requests": 0, "num_generation_tokens": 0,
                     "elapsed_ms": null, "num_encoder_inputs": 0,
                     "num_encoder_output_tokens": 0, "is_dummy": true,
-                    "scheduled_workload": null
+                    "scheduled_workload": null, "start_ts": 1700000001.0
                 }
             ],
-            "queued_workload": {"num_waiting_tokens": 3}
+            "queued_workload": {
+                "num_prefill_requests": 1, "sum_prefill_tokens": 3,
+                "var_prefill_length": 0.0, "num_decode_requests": 2,
+                "sum_decode_kv_tokens": 64, "var_decode_kv_tokens": 2.25
+            },
+            "engine_idle": false
         });
 
         let wire = rmp_serde::to_vec_named(&payload).unwrap();
         let stats: SchedulerStats = rmp_serde::from_slice(&wire).unwrap();
+        assert_eq!(stats.engine_idle, Some(false));
+        assert_eq!(
+            stats.queued_workload,
+            Some(QueuedWorkload {
+                num_prefill_requests: 1,
+                sum_prefill_tokens: 3,
+                var_prefill_length: 0.0,
+                num_decode_requests: 2,
+                sum_decode_kv_tokens: 64,
+                var_decode_kv_tokens: 2.25,
+            })
+        );
         assert_eq!(
             stats.iteration_records,
             [
@@ -193,10 +277,34 @@ mod tests {
                     num_encoder_inputs: 1,
                     num_encoder_output_tokens: 64,
                     is_dummy: false,
+                    scheduled_workload: Some(ScheduledWorkload {
+                        sum_prefill_kv_tokens: 16,
+                        var_prefill_length: 4.0,
+                        sum_decode_kv_tokens: 32,
+                        var_decode_kv_tokens: 1.5,
+                    }),
+                    start_ts: Some(1700000000.25),
+                    cudagraph_stats: Some(CudagraphStats {
+                        num_unpadded_tokens: 10,
+                        num_padded_tokens: 16,
+                        num_paddings: 6,
+                        runtime_mode: "FULL".to_string(),
+                    }),
+                    spec_decoding_stats: Some(SpecDecodingStats {
+                        num_spec_tokens: 2,
+                        num_drafts: 1,
+                        num_draft_tokens: 2,
+                        num_accepted_tokens: 1,
+                        num_accepted_tokens_per_pos: vec![1, 0],
+                        num_draft_tokens_per_pos: vec![1, 1],
+                        num_verified_tokens: 2,
+                        num_verified_tokens_per_pos: vec![1, 1],
+                    }),
                 },
                 SchedulerIterationDetails {
                     iteration_index: 8,
                     is_dummy: true,
+                    start_ts: Some(1700000001.0),
                     ..Default::default()
                 },
             ]

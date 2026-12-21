@@ -76,6 +76,8 @@ pub enum Error {
         rank: u32,
         connected_ranks: Vec<u32>,
     },
+    #[error("iteration stats collection is not enabled on the connected engine(s)")]
+    IterationStatsNotEnabled,
     #[error("engine-core output dispatcher closed: {message}")]
     DispatcherClosed { message: String },
     #[error("engine-core client is closed: {message}")]

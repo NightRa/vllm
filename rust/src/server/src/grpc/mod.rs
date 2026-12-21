@@ -7,6 +7,7 @@ mod control;
 mod convert;
 mod health;
 mod inference;
+mod iteration_stats;
 mod media;
 mod render;
 
@@ -18,8 +19,11 @@ pub use control::ControlServiceImpl;
 pub(crate) use health::{EngineHealth, HealthMonitor};
 pub(crate) use inference::InferenceGrpcService;
 pub use inference::InferenceServiceImpl;
+pub(crate) use iteration_stats::IterationStatsGrpcService;
+pub use iteration_stats::IterationStatsServiceImpl;
 pub use pb::control_server::ControlServer;
 pub use pb::inference_server::InferenceServer;
+pub use pb::iteration_stats_server::IterationStatsServer;
 pub(crate) use render::{RenderGrpcService, RenderServiceImpl};
 
 #[cfg(test)]

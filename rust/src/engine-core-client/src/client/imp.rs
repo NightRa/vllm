@@ -26,6 +26,7 @@ use crate::client::state::{
 use crate::client::stream::{EngineCoreOutputStream, EngineCoreStreamOutput};
 use crate::client::{AbortCause, AbortRequest};
 use crate::error::{client_closed, dispatcher_closed, unexpected_dispatcher_output};
+use crate::iteration_stats::{IterationStatsEvent, IterationStatsHub};
 use crate::metrics::{EngineSleepState, IterationMetricHandles, SchedulerStatsRecorder};
 use crate::protocol::output::{EngineCoreOutput, EngineCoreOutputs};
 use crate::protocol::request::{EngineCoreRequest, EngineCoreRequestType};
@@ -55,6 +56,7 @@ pub(crate) struct ClientInner {
     /// Scheduler-stats metric handles, present only when engines record stats
     /// so that gauges are not exported with values no engine ever reports.
     scheduler_stats_recorder: Option<SchedulerStatsRecorder>,
+    iteration_stats: IterationStatsHub,
     iteration_metrics: BTreeMap<u32, IterationMetricHandles>,
     request_reg: Mutex<RequestRegistry>,
     utility_reg: Mutex<UtilityRegistry>,
@@ -111,6 +113,7 @@ impl ClientInner {
             engine_stats_enabled,
             max_loras,
             scheduler_stats_recorder,
+            iteration_stats: IterationStatsHub::new(engine_stats_enabled, engines),
             iteration_metrics,
             request_reg: Mutex::new(RequestRegistry::new(engines)),
             utility_reg: Mutex::new(UtilityRegistry::default()),
@@ -133,6 +136,26 @@ impl ClientInner {
         if let Some(recorder) = &self.scheduler_stats_recorder {
             recorder.record_sleep_state(state);
         }
+    }
+
+    pub fn subscribe_iteration_stats(
+        &self,
+        data_parallel_rank: Option<u32>,
+    ) -> Result<
+        Vec<(
+            u32,
+            tokio::sync::broadcast::Receiver<Arc<IterationStatsEvent>>,
+        )>,
+    > {
+        self.iteration_stats.subscribe(data_parallel_rank)
+    }
+
+    pub fn publish_iteration_stats(&self, engine_index: u32, stats: &SchedulerStats) {
+        self.iteration_stats.publish(engine_index, stats);
+    }
+
+    pub fn close_iteration_stats(&self) {
+        self.iteration_stats.close();
     }
 
     /// Register a newly added request. Return the selected engine id and the
@@ -669,6 +692,7 @@ pub(crate) async fn run_output_dispatcher_loop(
                         if let Some(recorder) = &inner.scheduler_stats_recorder {
                             recorder.record(batch.engine_index, scheduler_stats);
                         }
+                        inner.publish_iteration_stats(batch.engine_index, scheduler_stats);
                     }
 
                     // The engine's scheduler stats never carry adapter names;
@@ -704,10 +728,14 @@ pub(crate) async fn run_output_dispatcher_loop(
         }
     }
     .await;
-    let Err(error) = result else { return };
+    let Err(error) = result else {
+        inner.close_iteration_stats();
+        return;
+    };
 
     warn!(error = %error.as_report(), "output dispatcher exiting with error");
     inner.close_registries(Arc::new(error));
+    inner.close_iteration_stats();
 }
 
 #[cfg(test)]

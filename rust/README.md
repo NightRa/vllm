@@ -61,7 +61,12 @@ frontend process and cannot be combined with `--headless` or
 
 The separate `vllm serve MODEL --grpc --port 50051` command launches the Python
 SMG `VllmEngine` gRPC server in place of HTTP. The Rust listener exposes the
-`vllm.Inference`, `vllm.Control`, and `vllm.Render` services alongside HTTP. These are different
+`vllm.Inference`, `vllm.Control`, `vllm.IterationStats`, and `vllm.Render`
+services alongside HTTP.
+`vllm.IterationStats` streams live per-iteration and workload statistics of
+engines started with `--enable-iteration-stats` or
+`--enable-logging-iteration-details`; see
+[the protocol notes](proto/README.md#iteration-statistics). These are different
 gRPC APIs; `--grpc` and `--grpc-port` are mutually exclusive.
 
 ### gRPC health checks

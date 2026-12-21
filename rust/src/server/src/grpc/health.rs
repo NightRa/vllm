@@ -9,7 +9,9 @@ use tonic_health::server::HealthReporter;
 use tracing::{debug, info, warn};
 use vllm_llm::Llm;
 
-use super::{ControlGrpcService, InferenceGrpcService, RenderGrpcService};
+use super::{
+    ControlGrpcService, InferenceGrpcService, IterationStatsGrpcService, RenderGrpcService,
+};
 use crate::state::AppState;
 
 /// Health service for liveness probes. It reports `NOT_SERVING` only after an
@@ -61,6 +63,7 @@ impl HealthMonitor {
         let ready = *engine.readiness.borrow_and_update();
         if serves_control {
             reporter.set_serving::<ControlGrpcService>().await;
+            reporter.set_serving::<IterationStatsGrpcService>().await;
         }
         reporter.set_serving::<RenderGrpcService<AppState>>().await;
         reporter.set_service_status(LIVENESS_SERVICE, ServingStatus::Serving).await;
@@ -112,6 +115,7 @@ impl HealthMonitor {
     async fn run(mut self, shutdown: CancellationToken, withdrawn: &CancellationToken) {
         let inference_service = InferenceGrpcService::NAME;
         let control_service = ControlGrpcService::NAME;
+        let iteration_stats_service = IterationStatsGrpcService::NAME;
         let render_service = RenderGrpcService::<AppState>::NAME;
         let status = ServingStatus::NotServing;
         let mut readiness_open = true;
@@ -162,6 +166,7 @@ impl HealthMonitor {
         set_readiness(reporter, false).await;
         if self.serves_control {
             reporter.set_not_serving::<ControlGrpcService>().await;
+            reporter.set_not_serving::<IterationStatsGrpcService>().await;
         }
         reporter.set_not_serving::<RenderGrpcService<AppState>>().await;
         // The gRPC services are served alongside the same engine client, so overall
@@ -181,6 +186,7 @@ impl HealthMonitor {
 
         reporter.clear_service_status(inference_service).await;
         reporter.clear_service_status(control_service).await;
+        reporter.clear_service_status(iteration_stats_service).await;
         reporter.clear_service_status(render_service).await;
         reporter.clear_service_status("").await;
         reporter.clear_service_status(LIVENESS_SERVICE).await;
@@ -246,17 +252,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn control_health_is_published_only_when_served() {
+    async fn engine_core_service_health_is_published_only_when_served() {
         for serves_control in [true, false] {
             let (_monitor, health, _engine) = monitor_serving_control(serves_control).await;
-            let request = Request::new(HealthCheckRequest {
-                service: <ControlGrpcService as NamedService>::NAME.to_string(),
-            });
-            let status = health.check(request).await.map(|response| response.get_ref().status);
-            if serves_control {
-                assert_eq!(status.unwrap(), ServingStatus::Serving as i32);
-            } else {
-                assert_eq!(status.unwrap_err().code(), tonic::Code::NotFound);
+            for service in [
+                <ControlGrpcService as NamedService>::NAME,
+                <IterationStatsGrpcService as NamedService>::NAME,
+            ] {
+                let request = Request::new(HealthCheckRequest {
+                    service: service.to_string(),
+                });
+                let status = health.check(request).await.map(|response| response.get_ref().status);
+                if serves_control {
+                    assert_eq!(status.unwrap(), ServingStatus::Serving as i32, "{service}");
+                } else {
+                    assert_eq!(
+                        status.unwrap_err().code(),
+                        tonic::Code::NotFound,
+                        "{service}"
+                    );
+                }
             }
         }
     }

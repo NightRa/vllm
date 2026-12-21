@@ -16,11 +16,12 @@ the schemas on pull requests, including on forks.
 
 ```toml
 [dependencies]
-vllm-proto = "0.7"
+vllm-proto = "0.8"
 ```
 
 For example, import `vllm_proto::inference_client::InferenceClient`,
-`vllm_proto::control_client::ControlClient`, or
+`vllm_proto::control_client::ControlClient`,
+`vllm_proto::iteration_stats_client::IterationStatsClient`, or
 `vllm_proto::render_client::RenderClient`. The vLLM frontend uses this same crate.
 The package includes the canonical `.proto` files and generates bindings during
 compilation using `protox` and `tonic-prost-build`. Consumers do not need Buf
@@ -58,3 +59,19 @@ for repository `vllm-project/vllm`, workflow `proto-crate.yml`, and environment
 `crates-io`. Configure that GitHub environment to allow `proto-v*` release tags.
 Only tag pushes in the upstream repository can publish; forks do not obtain
 publishing credentials.
+
+## Iteration statistics
+
+`IterationStats.SubscribeIterationStats` streams live per-iteration execution
+records and scheduler congestion snapshots from engines started with
+`--enable-iteration-stats` (or `--enable-logging-iteration-details`), without
+`--disable-log-stats`. Start the frontend with `--grpc-port`; omit
+`data_parallel_rank` to subscribe to all local ranks connected to the frontend,
+or set it to filter to a single rank.
+
+The stream is live-only (no replay on connect) and non-blocking: slow
+subscribers skip oldest frames and detect drops via gaps in per-rank
+`sequence_number`. Each `SchedulerIterationDetails` record is self-contained
+(carrying `start_ts`, GPU `elapsed_ms`, counts, `scheduled_workload`,
+`cudagraph_stats`, and `spec_decoding_stats`), and trailing GPU timings flush
+alongside `engine_idle = true`.
