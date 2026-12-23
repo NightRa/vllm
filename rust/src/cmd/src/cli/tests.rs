@@ -2622,6 +2622,8 @@ fn frontend_args_accept_json() {
                         fingerprint_mode: Full,
                         fingerprint_value: None,
                         disable_log_stats: false,
+                        enable_iteration_stats: false,
+                        enable_logging_iteration_details: false,
                         custom_histogram_buckets: CustomHistogramBuckets(
                             {},
                         ),
@@ -5287,13 +5289,7 @@ fn iteration_stats_flags_forward_to_engine_and_gate_frontend_logging() {
         let Command::Serve(args) = cli.command else {
             panic!("expected serve args");
         };
-        let engine = args.to_managed_engine_config(
-            5555,
-            &topology(&args),
-            None,
-            None,
-            &crate::model_registry(),
-        );
+        let engine = args.to_managed_engine_config(5555, &topology(&args), None, None);
         let engine_core =
             args.to_engine_core_config("tcp://127.0.0.1:5555".to_string(), &topology(&args));
         (engine, engine_core)
@@ -5325,7 +5321,7 @@ fn iteration_stats_flags_forward_to_engine_and_gate_frontend_logging() {
         let Command::Frontend(args) = cli.command else {
             panic!("expected frontend args");
         };
-        args.into_config().unwrap()
+        args.into_config()
     };
 
     let stats_only =

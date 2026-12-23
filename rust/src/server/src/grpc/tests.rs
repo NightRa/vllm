@@ -436,18 +436,12 @@ where
     .await
 }
 
-async fn setup_grpc_service_with_engine_script<F>(
+async fn setup_app_state_with_engine_script<F>(
     engine_id: impl Into<EngineId>,
     ready: EngineCoreReadyResponse,
     backend: Arc<dyn ChatTextBackend>,
-    engine_shutdown: Option<tokio_util::sync::CancellationToken>,
     script: F,
-) -> (
-    InferenceServer<InferenceServiceImpl>,
-    ControlServer<ControlServiceImpl>,
-    EngineHealth,
-    MockEngineTask,
-)
+) -> (Arc<AppState>, EngineHealth, MockEngineTask)
 where
     F: for<'a> FnOnce(&'a mut DealerSocket, &'a mut PushSocket) -> TestFuture<'a> + Send + 'static,
 {
@@ -477,6 +471,26 @@ where
 
     let chat = ChatLlm::from_shared_backend(llm, backend).with_served_model_name("test-model");
     let state = Arc::new(AppState::new(vec!["test-model".to_string()], chat));
+    (state, engine_health, engine_task)
+}
+
+async fn setup_grpc_service_with_engine_script<F>(
+    engine_id: impl Into<EngineId>,
+    ready: EngineCoreReadyResponse,
+    backend: Arc<dyn ChatTextBackend>,
+    engine_shutdown: Option<tokio_util::sync::CancellationToken>,
+    script: F,
+) -> (
+    InferenceServer<InferenceServiceImpl>,
+    ControlServer<ControlServiceImpl>,
+    EngineHealth,
+    MockEngineTask,
+)
+where
+    F: for<'a> FnOnce(&'a mut DealerSocket, &'a mut PushSocket) -> TestFuture<'a> + Send + 'static,
+{
+    let (state, engine_health, engine_task) =
+        setup_app_state_with_engine_script(engine_id, ready, backend, script).await;
     (
         InferenceServer::new(InferenceServiceImpl::new(state.clone()))
             .max_decoding_message_size(crate::DEFAULT_REQUEST_BODY_LIMIT_BYTES),
@@ -4386,7 +4400,7 @@ async fn iteration_stats_streams_full_flat_frames_and_ends_on_shutdown() {
     let shutdown = tokio_util::sync::CancellationToken::new();
     let service = super::IterationStatsServiceImpl::new(state, shutdown.clone());
     let mut stream = service
-        .subscribe_iteration_stats(Request::new(pb::SubscribeIterationStatsRequest {
+        .subscribe_iteration_stats(tonic::Request::new(pb::SubscribeIterationStatsRequest {
             data_parallel_rank: None,
         }))
         .await
@@ -4541,7 +4555,7 @@ async fn iteration_stats_streams_full_flat_frames_and_ends_on_shutdown() {
     // Graceful server shutdown terminates the stream with UNAVAILABLE.
     shutdown.cancel();
     let status = stream.next().await.expect("expected shutdown status").unwrap_err();
-    assert_eq!(status.code(), Code::Unavailable);
+    assert_eq!(status.code(), tonic::Code::Unavailable);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4560,20 +4574,20 @@ async fn iteration_stats_validates_enablement_and_rank() {
         super::IterationStatsServiceImpl::new(state, tokio_util::sync::CancellationToken::new());
 
     let err = service
-        .subscribe_iteration_stats(Request::new(pb::SubscribeIterationStatsRequest {
+        .subscribe_iteration_stats(tonic::Request::new(pb::SubscribeIterationStatsRequest {
             data_parallel_rank: None,
         }))
         .await
         .err()
         .unwrap();
-    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
 
     let err = service
-        .subscribe_iteration_stats(Request::new(pb::SubscribeIterationStatsRequest {
+        .subscribe_iteration_stats(tonic::Request::new(pb::SubscribeIterationStatsRequest {
             data_parallel_rank: Some(99),
         }))
         .await
         .err()
         .unwrap();
-    assert_eq!(err.code(), Code::InvalidArgument);
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
 }

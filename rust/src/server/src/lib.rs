@@ -420,6 +420,12 @@ async fn serve(
         .context("failed to bind listener for OpenAI server")?;
     let bind_address = listener.local_addr_display()?;
 
+    // Run HTTP and gRPC concurrently under a child token of the caller's shutdown
+    // token. Caller cancellation propagates into both protocols; if either
+    // protocol exits first, we cancel this child token so its sibling also
+    // begins a graceful drain.
+    let server_shutdown = shutdown.child_token();
+
     // Optionally bind the gRPC Inference server on a separate port. Bind
     // synchronously here so bind errors (port in use, permission denied, ...)
     // surface before serving rather than being deferred until shutdown.
@@ -437,9 +443,10 @@ async fn serve(
             .context("invalid gRPC TLS configuration")?;
         let message_limit = state.api_server_options.request_body_limit_bytes.unwrap_or(usize::MAX);
         let (health_reporter, health_service) = health_reporter();
-        // Control drives the engine-core client directly, so it is only served
-        // over an `EngineCoreLlm`.
-        let control_service = state.has_engine_core_client().then(|| {
+        // Control and IterationStats drive the engine-core client directly, so
+        // they are only served over an `EngineCoreLlm`.
+        let has_engine_core = state.has_engine_core_client();
+        let control_service = has_engine_core.then(|| {
             grpc::ControlGrpcService::new(
                 grpc::ControlServiceImpl::new(state.clone())
                     .with_engine_shutdown(manages_engine.then(|| shutdown.clone())),
@@ -486,11 +493,6 @@ async fn serve(
     };
     let model = model.as_str();
 
-    // Run HTTP and gRPC concurrently under a child token of the caller's shutdown
-    // token. Caller cancellation propagates into both protocols; if either
-    // protocol exits first, we cancel this child token so its sibling also
-    // begins a graceful drain.
-    let server_shutdown = shutdown.child_token();
     let force_shutdown = CancellationToken::new();
     let shutdown_deadline = Arc::new(OnceLock::new());
     let health_fut = monitor_llm_health(

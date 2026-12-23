@@ -103,6 +103,7 @@ async def test_iteration_workload_reaches_custom_stat_loggers(
     """
     engine_args = copy.deepcopy(log_stats_enabled_engine_args)
     engine_args.enable_logging_iteration_details = True
+    engine_args.cudagraph_metrics = True
     all_stats: list[SchedulerStats] = []
 
     class RecordingStatLogger(DummyStatLogger):
