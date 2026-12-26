@@ -35,8 +35,8 @@ if TYPE_CHECKING:
     from vllm.compilation.cuda_graph import CUDAGraphStat
     from vllm.config import VllmConfig
     from vllm.v1.core.sched.output import IterationDetails, SchedulerOutput
-    from vllm.v1.metrics.spec_decode import SpecDecodingStats
     from vllm.v1.outputs import KVConnectorOutput
+    from vllm.v1.spec_decode.metrics import SpecDecodingStats
 
 logger = init_logger(__name__)
 

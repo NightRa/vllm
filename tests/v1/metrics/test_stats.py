@@ -95,7 +95,7 @@ def test_iteration_stats_repr():
 
 def test_scheduler_iteration_details_serialization():
     from vllm.compilation.cuda_graph import CUDAGraphStat
-    from vllm.v1.metrics.spec_decode import SpecDecodingStats
+    from vllm.v1.spec_decode.metrics import SpecDecodingStats
 
     spec_stats = SpecDecodingStats.new(2)
     spec_stats.observe_draft_stats_per_req(2, 1, 2)
@@ -117,7 +117,6 @@ def test_scheduler_iteration_details_serialization():
             num_padded_tokens=8,
             num_paddings=3,
             runtime_mode="FULL",
-            is_decode=True,
         ),
         spec_decoding_stats=spec_stats,
     )

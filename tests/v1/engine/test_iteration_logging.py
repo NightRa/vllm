@@ -96,7 +96,6 @@ def test_untimed_record_iteration_attaches_counts_workload_and_step_stats():
         num_padded_tokens=16,
         num_paddings=5,
         runtime_mode="FULL",
-        is_decode=True,
     )
     spec_stats = SpecDecodingStats.new(2)
     scheduler_output = SimpleNamespace(
@@ -151,8 +150,8 @@ def test_attach_iteration_records_falls_back_to_client_zero_without_outputs():
 
 def test_gpu_timed_record_iteration_joins_delayed_timings_with_step_stats():
     engine = FakeEngineCore(gpu_iteration_timing=True)
-    cg0 = CUDAGraphStat(10, 12, 2, "PIECEWISE", False)
-    cg1 = CUDAGraphStat(1, 4, 3, "FULL", True)
+    cg0 = CUDAGraphStat(10, 12, 2, "PIECEWISE")
+    cg1 = CUDAGraphStat(1, 4, 3, "FULL")
     so0 = SimpleNamespace(
         total_num_scheduled_tokens=10,
         iteration_details=IterationDetails(1, 10, 0, 0, start_ts=100.0),
